@@ -59,8 +59,13 @@ export function AuthGate({ palette, onChangePalette, onSuccess }: AuthGateProps)
     <div className="min-h-screen flex flex-col bg-[var(--ll-canvas)] text-[var(--ll-text)] transition-colors">
       {/* Minimal top strip with brand + theme picker */}
       <header className="h-14 px-4 sm:px-8 flex items-center justify-between border-b border-slate-200 bg-white">
-        <span className="font-display text-xl font-bold tracking-tight text-slate-900">
-          {APP_CONFIG.name}
+        <span className="inline-flex items-center gap-2.5 font-display text-xl font-bold tracking-tight text-slate-900">
+          <img
+            src="/assets/aistudio/file_000000000a0482118f09e77c4bfdf3c2_44eea988.png"
+            alt="LogicLens logo"
+            className="w-8 h-8 rounded-lg object-cover shrink-0 shadow-sm"
+          />
+          <span>{APP_CONFIG.name}</span>
         </span>
         <ThemePicker palette={palette} onChangePalette={onChangePalette} placement="down-right" />
       </header>

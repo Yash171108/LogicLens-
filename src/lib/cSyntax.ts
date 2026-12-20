@@ -173,6 +173,14 @@ export function highlightCLine(line: string): CSyntaxToken[] {
       continue;
     }
 
+    // Multi-character operators (==, !=, <=, >=, &&, ||, ++, --, +=, -=, *=, /=)
+    const twoChar = line.slice(i, i + 2);
+    if (['==', '!=', '<=', '>=', '&&', '||', '++', '--', '+=', '-=', '*=', '/=', '%='].includes(twoChar)) {
+      tokens.push({ text: twoChar, kind: 'punct' });
+      i += 2;
+      continue;
+    }
+
     // Operators and braces
     if ('{}()[];,+-*/%=<>!&|^~?:'.includes(ch)) {
       tokens.push({ text: ch, kind: 'punct' });

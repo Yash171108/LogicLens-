@@ -8,15 +8,16 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Eraser,
-  Pause,
   Pencil,
   Play,
   Terminal,
   XCircle,
 } from 'lucide-react';
 import { C_SYNTAX_STYLE, formatCCode, highlightCLine } from '../lib/cSyntax';
+import { lookupCodeConcept, type ConceptEntry } from '../lib/conceptGlossary';
 import { traceCCode } from '../lib/cTracer';
 import type { ExecutionFrame, TestCase } from '../types';
+import { ConceptTooltipCard, GlossaryText } from './GlossaryText';
 
 interface SampleInputDef {
   name: string;
@@ -58,14 +59,70 @@ function parseCustomInputString(raw: string): (string | number)[] {
     });
 }
 
-function renderHighlightedLine(lineText: string) {
+function renderHighlightedLine(
+  lineText: string,
+  lineIdx: number,
+  hoveredPos: { line: number; colStart: number; colEnd: number } | null,
+  onHoverToken?: (e: React.MouseEvent<HTMLElement>, entry: ConceptEntry) => void,
+  onLeaveToken?: () => void
+) {
   if (!lineText) return ' ';
   const tokens = highlightCLine(lineText);
-  return tokens.map((tok, i) => (
-    <span key={i} className={C_SYNTAX_STYLE[tok.kind]}>
-      {tok.text}
-    </span>
-  ));
+  let col = 0;
+  return tokens.map((tok, i) => {
+    const start = col;
+    const end = col + tok.text.length;
+    col = end;
+    const entry = tok.kind !== 'plain' && tok.kind !== 'comment' && tok.kind !== 'number'
+      ? lookupCodeConcept(tok.text)
+      : null;
+    const isActive =
+      hoveredPos !== null &&
+      hoveredPos.line === lineIdx &&
+      hoveredPos.colStart === start &&
+      hoveredPos.colEnd === end;
+
+    const className = [
+      C_SYNTAX_STYLE[tok.kind],
+      entry ? 'll-code-term' : '',
+      entry && onHoverToken ? 'cursor-help' : '',
+      isActive ? 'll-code-term-active' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    if (entry && onHoverToken) {
+      return (
+        <span
+          key={i}
+          className={className}
+          onMouseEnter={(e) => onHoverToken(e, entry)}
+          onMouseLeave={onLeaveToken}
+          onClick={(e) => {
+            e.stopPropagation();
+            onHoverToken(e, entry);
+          }}
+        >
+          {tok.text}
+        </span>
+      );
+    }
+
+    return (
+      <span key={i} className={className}>
+        {tok.text}
+      </span>
+    );
+  });
+}
+
+function measureMonoCharWidth(el: HTMLElement): number {
+  const style = window.getComputedStyle(el);
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return 7.8;
+  ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  return ctx.measureText('MMMMMMMMMM').width / 10 || 7.8;
 }
 
 export function CodeTraceVisualizer({
@@ -84,12 +141,26 @@ export function CodeTraceVisualizer({
   const [frames, setFrames] = useState<ExecutionFrame[]>([]);
   const [stepIdx, setStepIdx] = useState(0);
   const [mode, setMode] = useState<'edit' | 'trace'>('edit');
-  const [playing, setPlaying] = useState(false);
   const [verdict, setVerdict] = useState<{ passed: boolean; message: string } | null>(null);
   const [testResults, setTestResults] = useState<TestResult[]>([]);
   const [customInputText, setCustomInputText] = useState('');
   const [activeInputLabel, setActiveInputLabel] = useState('Default input');
   const [activeTestIdx, setActiveTestIdx] = useState<number | null>(null);
+  const [editorHover, setEditorHover] = useState<{
+    entry: ConceptEntry;
+    x: number;
+    y: number;
+    placeBelow: boolean;
+    line: number;
+    colStart: number;
+    colEnd: number;
+  } | null>(null);
+  const [traceTooltip, setTraceTooltip] = useState<{
+    entry: ConceptEntry;
+    x: number;
+    y: number;
+    placeBelow: boolean;
+  } | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const highlightRef = useRef<HTMLPreElement | null>(null);
@@ -97,6 +168,7 @@ export function CodeTraceVisualizer({
   const traceCardRef = useRef<HTMLDivElement | null>(null);
   const codeScrollRef = useRef<HTMLDivElement | null>(null);
   const activeLineRef = useRef<HTMLDivElement | null>(null);
+  const charWidthRef = useRef<number | null>(null);
 
   const codeLines = useMemo(() => (code || '').split('\n'), [code]);
   const currentFrame = frames[stepIdx] || null;
@@ -118,21 +190,6 @@ export function CodeTraceVisualizer({
     }
   }, [sampleInputs, customInputText]);
 
-  // Playback timer
-  useEffect(() => {
-    if (!playing || frames.length === 0) return;
-    const t = window.setInterval(() => {
-      setStepIdx((prev) => {
-        if (prev + 1 >= frames.length) {
-          setPlaying(false);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, 650);
-    return () => window.clearInterval(t);
-  }, [playing, frames.length]);
-
   // Auto-scroll active line inside the trace code pane (without scrolling the outer page!)
   useEffect(() => {
     if (mode !== 'trace' || !activeLineRef.current || !codeScrollRef.current) return;
@@ -150,11 +207,9 @@ export function CodeTraceVisualizer({
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowRight') {
         e.preventDefault();
-        setPlaying(false);
         setStepIdx((i) => Math.min(Math.max(0, frames.length - 1), i + 1));
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        setPlaying(false);
         setStepIdx((i) => Math.max(0, i - 1));
       }
     };
@@ -175,7 +230,6 @@ export function CodeTraceVisualizer({
     const errFrameIdx = result.frames.findIndex((f) => f.event === 'error');
     setStepIdx(errFrameIdx !== -1 ? errFrameIdx : 0);
     setMode('trace');
-    setPlaying(false);
     setActiveInputLabel(label);
     setActiveTestIdx(tcIdx);
     setVerdict(
@@ -209,7 +263,6 @@ export function CodeTraceVisualizer({
     setFrames(result.frames);
     setStepIdx(Math.max(0, result.frames.length - 1));
     setMode('trace');
-    setPlaying(false);
     setActiveInputLabel(
       customInputText.trim() ? `Custom input: ${customInputText.trim()}` : 'Default input'
     );
@@ -285,6 +338,90 @@ export function CodeTraceVisualizer({
     if (gutterRef.current) {
       gutterRef.current.scrollTop = ta.scrollTop;
     }
+    setEditorHover(null);
+  };
+
+  // Hit-test the token under the cursor inside the transparent textarea so keywords show rich hover tooltips
+  const handleEditorMouseMove = (e: React.MouseEvent<HTMLTextAreaElement>) => {
+    const ta = e.currentTarget;
+    if (!code) {
+      if (editorHover) setEditorHover(null);
+      return;
+    }
+    if (!charWidthRef.current) {
+      charWidthRef.current = measureMonoCharWidth(ta);
+    }
+    const rect = ta.getBoundingClientRect();
+    const padX = 14; // px-3.5
+    const padY = 12; // py-3
+    const lineHeight = 24; // leading-6
+    const relX = e.clientX - rect.left + ta.scrollLeft - padX;
+    const relY = e.clientY - rect.top + ta.scrollTop - padY;
+
+    if (relX < 0 || relY < 0) {
+      if (editorHover) setEditorHover(null);
+      return;
+    }
+
+    const lineIdx = Math.floor(relY / lineHeight);
+    if (lineIdx < 0 || lineIdx >= codeLines.length) {
+      if (editorHover) setEditorHover(null);
+      return;
+    }
+
+    const colIdx = Math.floor(relX / charWidthRef.current);
+    const lineText = codeLines[lineIdx];
+    const tokens = highlightCLine(lineText);
+    let col = 0;
+    for (const tok of tokens) {
+      const start = col;
+      const end = col + tok.text.length;
+      col = end;
+      if (colIdx >= start && colIdx < end) {
+        const entry =
+          tok.kind !== 'plain' && tok.kind !== 'comment' && tok.kind !== 'number'
+            ? lookupCodeConcept(tok.text)
+            : null;
+        if (!entry) {
+          if (editorHover) setEditorHover(null);
+          return;
+        }
+        if (
+          editorHover &&
+          editorHover.line === lineIdx &&
+          editorHover.colStart === start &&
+          editorHover.colEnd === end
+        ) {
+          return;
+        }
+        const tokenCenterX =
+          rect.left + padX + ((start + end) / 2) * charWidthRef.current - ta.scrollLeft;
+        const tokenTopY = rect.top + padY + lineIdx * lineHeight - ta.scrollTop;
+        const placeBelow = tokenTopY < 150;
+        setEditorHover({
+          entry,
+          x: tokenCenterX,
+          y: placeBelow ? tokenTopY + lineHeight : tokenTopY,
+          placeBelow,
+          line: lineIdx,
+          colStart: start,
+          colEnd: end,
+        });
+        return;
+      }
+    }
+    if (editorHover) setEditorHover(null);
+  };
+
+  const handleTraceTokenHover = (e: React.MouseEvent<HTMLElement>, entry: ConceptEntry) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const placeBelow = rect.top < 150;
+    setTraceTooltip({
+      entry,
+      x: rect.left + rect.width / 2,
+      y: placeBelow ? rect.bottom : rect.top,
+      placeBelow,
+    });
   };
 
   // Real Tab / Shift+Tab / Enter auto-indent / closing brace outdent
@@ -372,10 +509,7 @@ export function CodeTraceVisualizer({
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
           <button
             type="button"
-            onClick={() => {
-              setMode('edit');
-              setPlaying(false);
-            }}
+            onClick={() => setMode('edit')}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
               mode === 'edit' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
@@ -480,15 +614,20 @@ export function CodeTraceVisualizer({
             <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
               <span className="font-semibold">Write Your Code (C Language)</span>
               <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono">
-                <span className={C_SYNTAX_STYLE.type}>int/float</span>
-                <span className={C_SYNTAX_STYLE.keyword}>if/for</span>
-                <span className={C_SYNTAX_STYLE.builtin}>printf/scanf</span>
+                <span className="text-[10px] font-sans font-medium text-slate-500 hidden sm:inline">
+                  Hover underlined words:
+                </span>
+                <GlossaryText text="int" className="text-[11px] font-mono" />
+                <GlossaryText text="if" className="text-[11px] font-mono" />
+                <GlossaryText text="for" className="text-[11px] font-mono" />
+                <GlossaryText text="printf" className="text-[11px] font-mono" />
+                <GlossaryText text="scanf" className="text-[11px] font-mono" />
                 <span className={C_SYNTAX_STYLE.string}>&quot;text&quot;</span>
                 <span className={C_SYNTAX_STYLE.number}>123</span>
               </div>
             </div>
 
-            <div className="relative flex h-[360px] bg-white font-mono text-[13px] leading-6 overflow-hidden">
+            <div className="relative flex h-[360px] bg-[var(--ll-surface)] font-mono text-[13px] leading-6 overflow-hidden">
               {/* Line number gutter */}
               <div
                 ref={gutterRef}
@@ -501,19 +640,19 @@ export function CodeTraceVisualizer({
               </div>
 
               {/* Layered Syntax Highlight Mirror + Transparent Editable Textarea */}
-              <div className="relative flex-1 min-w-0 h-full overflow-hidden">
+              <div className="relative flex-1 min-w-0 h-full overflow-hidden bg-[var(--ll-surface)]">
                 <pre
                   ref={highlightRef}
                   aria-hidden="true"
-                  className="absolute inset-0 m-0 py-3 px-3.5 font-mono text-[13px] leading-6 whitespace-pre overflow-auto pointer-events-none select-none"
+                  className="absolute inset-0 m-0 py-3 px-3.5 font-mono text-[13px] leading-6 whitespace-pre overflow-auto pointer-events-none select-none z-0"
                 >
                   {code ? (
                     codeLines.map((lineText, idx) => (
-                      <div key={idx}>{renderHighlightedLine(lineText)}</div>
+                      <div key={idx}>{renderHighlightedLine(lineText, idx, editorHover)}</div>
                     ))
                   ) : (
                     <span className="text-slate-400 font-sans text-xs leading-6">
-                      Write your C program here (press Tab or Enter to indent, or click Format)...
+                      Write your C program here (press Tab or Enter to indent, or hover highlighted keywords)...
                     </span>
                   )}
                 </pre>
@@ -521,21 +660,26 @@ export function CodeTraceVisualizer({
                 <textarea
                   ref={textareaRef}
                   value={code}
-                  onChange={(e) => onChangeCode(e.target.value)}
+                  onChange={(e) => {
+                    onChangeCode(e.target.value);
+                    setEditorHover(null);
+                  }}
                   onScroll={handleEditorScroll}
                   onKeyDown={handleEditorKeyDown}
+                  onMouseMove={handleEditorMouseMove}
+                  onMouseLeave={() => setEditorHover(null)}
                   spellCheck={false}
                   autoCapitalize="off"
                   autoComplete="off"
                   autoCorrect="off"
                   aria-label="C language code editor"
-                  className="absolute inset-0 w-full h-full py-3 px-3.5 font-mono text-[13px] leading-6 whitespace-pre overflow-auto bg-transparent text-transparent caret-[var(--ll-text)] selection:bg-emerald-500/25 focus:outline-none resize-none"
+                  className="ll-code-textarea absolute inset-0 z-10 w-full h-full py-3 px-3.5 font-mono text-[13px] leading-6 whitespace-pre overflow-auto bg-transparent text-transparent selection:bg-emerald-500/25 focus:outline-none resize-none"
                 />
               </div>
             </div>
 
             <div className="px-4 py-1.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
-              <span>Tab indents · Shift+Tab outdents · Enter auto-indents after {'{'}</span>
+              <span>Tab indents · Hover underlined keywords/operators for instant tips</span>
               <span className="font-mono tabular-nums">{codeLines.length} lines · main.c</span>
             </div>
           </div>
@@ -546,7 +690,7 @@ export function CodeTraceVisualizer({
               <div className="bg-white rounded-xl border border-slate-200 p-4">
                 <p className="text-xs font-semibold text-slate-700 mb-1.5">Algorithmic Logic</p>
                 <p className="text-xs font-mono text-slate-700 whitespace-pre-line leading-relaxed max-h-40 overflow-y-auto">
-                  {logicBlueprint}
+                  <GlossaryText text={logicBlueprint} />
                 </p>
               </div>
             )}
@@ -660,10 +804,7 @@ export function CodeTraceVisualizer({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => {
-                  setMode('edit');
-                  setPlaying(false);
-                }}
+                onClick={() => setMode('edit')}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-100 cursor-pointer"
               >
                 <Pencil className="w-3 h-3" />
@@ -679,7 +820,7 @@ export function CodeTraceVisualizer({
               <div className="flex items-center gap-1.5 flex-1 sm:flex-initial justify-end">
                 <button
                   type="button"
-                  onClick={() => { setPlaying(false); setStepIdx(0); }}
+                  onClick={() => setStepIdx(0)}
                   disabled={stepIdx === 0}
                   className="p-1.5 rounded border border-slate-200 bg-white text-slate-700 disabled:opacity-40 cursor-pointer"
                   title="First step"
@@ -688,36 +829,27 @@ export function CodeTraceVisualizer({
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setPlaying(false); setStepIdx((i) => Math.max(0, i - 1)); }}
+                  onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
                   disabled={stepIdx === 0}
-                  className="p-1.5 rounded border border-slate-200 bg-white text-slate-700 disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
                   title="Previous step (Left arrow)"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
+                  Prev
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (stepIdx >= frames.length - 1) setStepIdx(0);
-                    setPlaying((p) => !p);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
-                >
-                  {playing ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                  {playing ? 'Pause' : 'Play'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setPlaying(false); setStepIdx((i) => Math.min(frames.length - 1, i + 1)); }}
+                  onClick={() => setStepIdx((i) => Math.min(frames.length - 1, i + 1))}
                   disabled={stepIdx >= frames.length - 1}
-                  className="p-1.5 rounded border border-slate-200 bg-white text-slate-700 disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-40 cursor-pointer"
                   title="Next step (Right arrow)"
                 >
+                  Next
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setPlaying(false); setStepIdx(frames.length - 1); }}
+                  onClick={() => setStepIdx(frames.length - 1)}
                   disabled={stepIdx >= frames.length - 1}
                   className="p-1.5 rounded border border-slate-200 bg-white text-slate-700 disabled:opacity-40 cursor-pointer"
                   title="Last step"
@@ -730,7 +862,7 @@ export function CodeTraceVisualizer({
                   min={0}
                   max={Math.max(0, frames.length - 1)}
                   value={stepIdx}
-                  onChange={(e) => { setPlaying(false); setStepIdx(Number(e.target.value)); }}
+                  onChange={(e) => setStepIdx(Number(e.target.value))}
                   aria-label="Execution step slider"
                   className="hidden md:block w-28 lg:w-36 accent-emerald-700 mx-1"
                 />
@@ -796,7 +928,13 @@ export function CodeTraceVisualizer({
                           {ln}
                         </span>
                         <pre className="whitespace-pre font-mono">
-                          {renderHighlightedLine(lineText)}
+                          {renderHighlightedLine(
+                            lineText,
+                            idx,
+                            null,
+                            handleTraceTokenHover,
+                            () => setTraceTooltip(null)
+                          )}
                         </pre>
                       </div>
                     );
@@ -828,11 +966,11 @@ export function CodeTraceVisualizer({
                       currentFrame.event === 'error' ? 'text-rose-800 font-medium' : 'text-slate-800'
                     }`}
                   >
-                    {currentFrame.explanation}
+                    <GlossaryText text={currentFrame.explanation} />
                   </p>
                 ) : (
                   <p className="text-xs text-slate-500">
-                    Press Next or Play to watch every line and variable update.
+                    Press Next or Prev (or use ← → keys) to watch every line and variable update.
                   </p>
                 )}
               </div>
@@ -856,7 +994,7 @@ export function CodeTraceVisualizer({
                         }`}
                       >
                         <div className="flex items-center gap-2">
-                          <span className={`text-[11px] font-mono ${C_SYNTAX_STYLE.type}`}>{v.type}</span>
+                          <GlossaryText text={v.type} className="text-[11px] font-mono" />
                           <span className="font-mono text-xs font-semibold text-slate-900">{v.name}</span>
                           {v.changed && (
                             <span className="text-[10px] font-semibold text-emerald-700">changed</span>
@@ -933,6 +1071,8 @@ export function CodeTraceVisualizer({
           </div>
         </div>
       )}
+      <ConceptTooltipCard tooltip={editorHover} />
+      <ConceptTooltipCard tooltip={traceTooltip} />
     </div>
   );
 }

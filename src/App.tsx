@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { Lightbulb } from 'lucide-react';
+import { GitBranch, Lightbulb } from 'lucide-react';
 import { AdminPage } from './components/AdminPage';
 import { AiTutorDrawer } from './components/AiTutorDrawer';
 import { AuthGate } from './components/AuthGate';
@@ -340,7 +340,14 @@ export default function App() {
         {/* Quiet minimal footer */}
         <footer className="border-t border-slate-200 bg-white mt-12 py-5 px-4 sm:px-6 lg:px-8">
           <div className="max-w-[1200px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-            <span className="font-display font-semibold text-slate-800">{APP_CONFIG.name}</span>
+            <span className="inline-flex items-center gap-2 font-display font-semibold text-slate-800">
+              <img
+                src="/assets/aistudio/file_000000000a0482118f09e77c4bfdf3c2_44eea988.png"
+                alt="LogicLens logo"
+                className="w-6 h-6 rounded-md object-cover shrink-0"
+              />
+              <span>{APP_CONFIG.name}</span>
+            </span>
             <div className="flex flex-wrap items-center justify-center gap-4">
               <button onClick={() => handleNavigate('chapters')} className="hover:text-emerald-700 cursor-pointer">
                 Chapters
@@ -360,19 +367,33 @@ export default function App() {
         </footer>
       </div>
 
-      {/* Compact corner AI Tutor button */}
-      {!tutorOpen && view !== 'workspace' && (
-        <button
-          onClick={() => {
-            setTutorContext({ presetMode: 'chat' });
-            setTutorOpen(true);
-          }}
-          aria-label="Open AI Tutor"
-          className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-1.5 h-10 px-4 text-xs font-semibold text-white bg-slate-900 rounded-full shadow-lg hover:bg-emerald-800 transition-colors cursor-pointer"
-        >
-          <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
-          AI Tutor
-        </button>
+      {/* Compact corner quick-access dock (Flowchart Builder + AI Tutor) */}
+      {!tutorOpen && (
+        <div className="fixed bottom-4 right-4 z-40 flex items-center gap-2">
+          {view !== 'builder' && view !== 'workspace' && (
+            <button
+              onClick={() => handleNavigate('builder')}
+              aria-label="Open Flowchart Builder"
+              className="inline-flex items-center gap-1.5 h-10 px-3.5 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-full shadow-lg hover:bg-emerald-50 transition-colors cursor-pointer"
+            >
+              <GitBranch className="w-3.5 h-3.5 text-emerald-700" />
+              Flowchart
+            </button>
+          )}
+          {view !== 'workspace' && (
+            <button
+              onClick={() => {
+                setTutorContext({ presetMode: 'chat' });
+                setTutorOpen(true);
+              }}
+              aria-label="Open AI Tutor"
+              className="inline-flex items-center gap-1.5 h-10 px-4 text-xs font-semibold text-white bg-slate-900 rounded-full shadow-lg hover:bg-emerald-800 transition-colors cursor-pointer"
+            >
+              <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
+              AI Tutor
+            </button>
+          )}
+        </div>
       )}
 
       <AiTutorDrawer

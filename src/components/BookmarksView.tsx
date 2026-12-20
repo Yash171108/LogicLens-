@@ -1,5 +1,6 @@
 import { Bookmark, CheckCircle2, ArrowRight } from 'lucide-react';
 import type { Chapter, Question } from '../types';
+import { GlossaryText } from './GlossaryText';
 
 interface BookmarksViewProps {
   chapters: Chapter[];
@@ -128,7 +129,9 @@ export function BookmarksView({
                   </button>
                 </div>
 
-                <p className="text-sm text-slate-600 leading-relaxed mt-3">{q.summary}</p>
+                <p className="text-sm text-slate-600 leading-relaxed mt-3">
+                  <GlossaryText text={q.summary} />
+                </p>
 
                 <div className="pt-4">
                   <button

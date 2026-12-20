@@ -19,14 +19,50 @@ const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 let aiClient: GoogleGenAI | null = null;
+let aiClientKey: string | undefined;
 function getAiClient(): GoogleGenAI {
-  if (!aiClient) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!aiClient || aiClientKey !== apiKey) {
     aiClient = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
+      apiKey,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
+    aiClientKey = apiKey;
   }
   return aiClient;
+}
+
+function formatGeminiError(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const upper = raw.toUpperCase();
+  if (upper.includes('API_KEY_INVALID') || upper.includes('API KEY NOT VALID')) {
+    return {
+      status: 400,
+      message: 'Your Gemini API key appears invalid. Please check GEMINI_API_KEY in Settings > Secrets.',
+    };
+  }
+  if (upper.includes('PERMISSION_DENIED') || upper.includes('403')) {
+    return {
+      status: 403,
+      message: 'Gemini API permission denied. Please verify GEMINI_API_KEY in Settings > Secrets.',
+    };
+  }
+  if (upper.includes('RESOURCE_EXHAUSTED') || upper.includes('429')) {
+    return {
+      status: 429,
+      message: 'Gemini API quota reached. Try again shortly or select a billing-enabled key in Settings > Secrets.',
+    };
+  }
+  if (upper.includes('NOT_FOUND') || upper.includes('404')) {
+    return {
+      status: 502,
+      message: 'The configured Gemini model was not found. Please try again later.',
+    };
+  }
+  return {
+    status: 500,
+    message: raw || 'Unable to reach Gemini right now.',
+  };
 }
 
 interface StoredAccount {
@@ -626,7 +662,9 @@ app.post('/api/admin/upload-pdf', requireAdmin, async (req, res) => {
     return;
   }
   if (!process.env.GEMINI_API_KEY) {
-    res.status(503).json({ error: 'Gemini API key is not configured on the server.' });
+    res.status(503).json({
+      error: 'Gemini API key is not configured yet. Please add GEMINI_API_KEY in Settings > Secrets.',
+    });
     return;
   }
 
@@ -703,15 +741,17 @@ app.post('/api/admin/upload-pdf', requireAdmin, async (req, res) => {
 
     res.json({ extracted });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'PDF extraction failed.';
-    res.status(500).json({ error: `Could not extract questions from PDF: ${msg}` });
+    const { status, message } = formatGeminiError(err);
+    res.status(status).json({ error: `Could not extract questions from PDF: ${message}` });
   }
 });
 
 // AI Tutor Assistant ("Explain like I'm 10", analogy, dry-run, traps, hint, chat)
 app.post('/api/ai/tutor', requireAuth, async (req, res) => {
   if (!process.env.GEMINI_API_KEY) {
-    res.status(503).json({ error: 'Gemini API key is not configured on the server.' });
+    res.status(503).json({
+      error: 'Gemini API key is not configured yet. Please add GEMINI_API_KEY in Settings > Secrets.',
+    });
     return;
   }
 
@@ -770,8 +810,8 @@ app.post('/api/ai/tutor', requireAuth, async (req, res) => {
     }
     res.json({ reply });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to reach tutor right now.';
-    res.status(500).json({ error: msg });
+    const { status, message } = formatGeminiError(err);
+    res.status(status).json({ error: message });
   }
 });
 

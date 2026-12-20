@@ -14,6 +14,7 @@ import type { WalkthroughLens } from '../lib/walkthroughEngine';
 import type { FlowchartGraph, Question } from '../types';
 import { CodeTraceVisualizer } from './CodeTraceVisualizer';
 import { FlowchartCanvas } from './FlowchartCanvas';
+import { GlossaryText } from './GlossaryText';
 import { VisualLogicWalkthrough } from './VisualLogicWalkthrough';
 
 type WorkspaceTab = 'walkthrough' | 'build' | 'code';
@@ -170,7 +171,7 @@ export function ProblemWorkspace({
           {question.shortTitle}
         </h1>
         <p className="text-sm sm:text-base text-slate-700 mt-1.5 whitespace-pre-line leading-relaxed max-w-4xl">
-          {question.prompt}
+          <GlossaryText text={question.prompt} />
         </p>
       </div>
 
@@ -187,17 +188,15 @@ export function ProblemWorkspace({
             1. Visual Walkthrough
           </button>
 
-          {includeFlowchart && (
-            <button
-              onClick={() => setTab('build')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                tab === 'build' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <GitBranch className="w-3.5 h-3.5" />
-              2. Build Flowchart
-            </button>
-          )}
+          <button
+            onClick={() => setTab('build')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+              tab === 'build' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <GitBranch className="w-3.5 h-3.5" />
+            2. Build Flowchart
+          </button>
 
           <button
             onClick={() => setTab('code')}
@@ -206,7 +205,7 @@ export function ProblemWorkspace({
             }`}
           >
             <Code2 className="w-3.5 h-3.5" />
-            {includeFlowchart ? '3. Code & Trace' : '2. Code & Trace'}
+            3. Code & Trace
           </button>
         </div>
 
@@ -225,7 +224,7 @@ export function ProblemWorkspace({
           <p className="text-xs font-semibold text-amber-900">Step-by-Step Hints</p>
           {question.hints.map((h, i) => (
             <p key={i} className="text-xs sm:text-sm text-amber-950">
-              {i + 1}. {h}
+              {i + 1}. <GlossaryText text={h} />
             </p>
           ))}
         </div>
@@ -276,17 +275,27 @@ export function ProblemWorkspace({
           {/* Compact Algorithm steps summary for chapters without Flowchart Builder */}
           {!includeFlowchart && question.lenses.algorithmic && (
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
-              <p className="text-xs font-semibold text-slate-700">Algorithm Blueprint</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-700">Algorithm Blueprint</p>
+                <button
+                  type="button"
+                  onClick={() => setTab('build')}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                  Open Flowchart Builder
+                </button>
+              </div>
               <pre className="text-xs sm:text-sm font-mono text-slate-800 whitespace-pre-wrap leading-relaxed bg-slate-50 rounded-lg border border-slate-200 p-4">
-                {question.lenses.algorithmic}
+                <GlossaryText text={question.lenses.algorithmic} />
               </pre>
             </div>
           )}
         </div>
       )}
 
-      {/* ── TAB 2: Flowchart Builder (Ch 1–3 & custom flowchart lessons only) ── */}
-      {tab === 'build' && includeFlowchart && (
+      {/* ── TAB 2: Flowchart Builder (accessible from any problem!) ── */}
+      {tab === 'build' && (
         <FlowchartCanvas
           graph={builderGraph}
           editable

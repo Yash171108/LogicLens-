@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUp,
   Copy,
   GitBranch,
   LayoutGrid,
+  Link2,
   Maximize2,
+  Pencil,
   Play,
   Plus,
   Redo2,
@@ -141,6 +144,8 @@ export function FlowchartCanvas({
   onRunSim,
 }: FlowchartCanvasProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const labelInputRef = useRef<HTMLInputElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -148,6 +153,18 @@ export function FlowchartCanvas({
   const dragStartGraphRef = useRef<FlowchartGraph | null>(null);
   const dragMovedRef = useRef(false);
   const [connectState, setConnectState] = useState<{ fromId: string; branch: EdgeBranch } | null>(null);
+  const [connectCursor, setConnectCursor] = useState<{ x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    type: 'canvas' | 'node' | 'edge';
+    clientX: number;
+    clientY: number;
+    svgX: number;
+    svgY: number;
+    targetId?: string;
+  } | null>(null);
+  const [quickFrom, setQuickFrom] = useState<string>('');
+  const [quickTo, setQuickTo] = useState<string>('');
+  const [quickBranch, setQuickBranch] = useState<EdgeBranch>('default');
   const [zoom, setZoom] = useState(1);
   const [extraHeight, setExtraHeight] = useState(0);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -336,6 +353,14 @@ export function FlowchartCanvas({
     commitChange({ ...graph, edges: nextEdges });
   };
 
+  const reverseEdge = (edgeId: string) => {
+    if (!onChange) return;
+    const nextEdges = graph.edges.map((e) =>
+      e.id === edgeId ? { ...e, from: e.to, to: e.from } : e
+    );
+    commitChange({ ...graph, edges: nextEdges });
+  };
+
   const createEdge = (fromId: string, toId: string, branch: EdgeBranch) => {
     if (!onChange || fromId === toId) return;
     const filtered = graph.edges.filter(
@@ -350,6 +375,7 @@ export function FlowchartCanvas({
     };
     commitChange({ ...graph, edges: [...filtered, edge] });
     setConnectState(null);
+    setConnectCursor(null);
     setSelectedEdgeId(edge.id);
     setSelectedId(null);
   };
@@ -403,19 +429,31 @@ export function FlowchartCanvas({
 
       if (e.key === 'Escape') {
         setConnectState(null);
+        setConnectCursor(null);
+        setContextMenu(null);
         setSelectedId(null);
         setSelectedEdgeId(null);
         setConfirmClear(false);
         setDeleteMode(false);
       }
     };
+    const handleOutsideMouseDown = (ev: MouseEvent) => {
+      if (ev.button === 2) return;
+      if (menuRef.current && menuRef.current.contains(ev.target as Node)) return;
+      setContextMenu(null);
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('mousedown', handleOutsideMouseDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', handleOutsideMouseDown, true);
+    };
   }, [deleteEdge, deleteNode, editable, handleRedo, handleUndo, selectedEdgeId, selectedId]);
 
   const handlePointerDownNode = (e: React.PointerEvent, node: FlowchartNode) => {
-    if (!editable) return;
+    if (!editable || e.button === 2) return;
     e.stopPropagation();
+    setContextMenu(null);
 
     if (deleteMode) {
       deleteNode(node.id);
@@ -439,7 +477,11 @@ export function FlowchartCanvas({
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
-    if (!editable || !draggingId || !onChange) return;
+    if (!editable) return;
+    if (connectState) {
+      setConnectCursor(toSvgCoords(e.clientX, e.clientY));
+    }
+    if (!draggingId || !onChange) return;
     const pt = toSvgCoords(e.clientX, e.clientY);
     const nx = Math.max(16, Math.round((pt.x - dragOffset.dx) / 8) * 8);
     const ny = Math.max(16, Math.round((pt.y - dragOffset.dy) / 8) * 8);
@@ -847,19 +889,34 @@ export function FlowchartCanvas({
         </div>
       )}
 
+      {/* Quick hint strip explaining right-click + port connections */}
+      {!deleteMode && !connectState && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+          <span>
+            <strong>Right-click</strong> anywhere on the canvas to add blocks, or right-click any block/arrow to connect, rename, change shape, reverse, duplicate, or delete.
+          </span>
+          <span className="text-slate-500 font-medium">
+            Tip: Click the round dot on any block to wire an arrow
+          </span>
+        </div>
+      )}
+
       {/* Active Connect Mode Banner */}
       {connectState && (
         <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
           <span className="font-medium">
             {connectState.branch === 'yes'
-              ? 'Click any target block below to attach the YES branch.'
+              ? 'Click any target block below to attach the YES branch (or right-click it → Connect Here).'
               : connectState.branch === 'no'
-              ? 'Click any target block below to attach the NO branch.'
-              : 'Click any target block below to connect the arrow.'}
+              ? 'Click any target block below to attach the NO branch (or right-click it → Connect Here).'
+              : 'Click any target block below to connect the arrow (or right-click it → Connect Here).'}
           </span>
           <button
             type="button"
-            onClick={() => setConnectState(null)}
+            onClick={() => {
+              setConnectState(null);
+              setConnectCursor(null);
+            }}
             className="font-semibold underline cursor-pointer"
           >
             Cancel
@@ -892,7 +949,20 @@ export function FlowchartCanvas({
             height={bounds.h * zoom}
             viewBox={`0 0 ${bounds.w} ${bounds.h}`}
             className="block select-none"
+            onContextMenu={(ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const pt = toSvgCoords(ev.clientX, ev.clientY);
+              setContextMenu({
+                type: 'canvas',
+                clientX: ev.clientX,
+                clientY: ev.clientY,
+                svgX: pt.x,
+                svgY: pt.y,
+              });
+            }}
             onClick={() => {
+              setContextMenu(null);
               if (!connectState) {
                 setSelectedId(null);
                 setSelectedEdgeId(null);
@@ -927,8 +997,24 @@ export function FlowchartCanvas({
                 <g
                   key={edge.id}
                   className="group cursor-pointer"
+                  onContextMenu={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    setSelectedEdgeId(edge.id);
+                    setSelectedId(null);
+                    const pt = toSvgCoords(ev.clientX, ev.clientY);
+                    setContextMenu({
+                      type: 'edge',
+                      clientX: ev.clientX,
+                      clientY: ev.clientY,
+                      svgX: pt.x,
+                      svgY: pt.y,
+                      targetId: edge.id,
+                    });
+                  }}
                   onClick={(ev) => {
                     ev.stopPropagation();
+                    setContextMenu(null);
                     if (deleteMode) {
                       deleteEdge(edge.id);
                       return;
@@ -997,8 +1083,29 @@ export function FlowchartCanvas({
               return (
                 <g
                   key={node.id}
-                  className={deleteMode ? 'cursor-pointer hover:opacity-75 transition-opacity' : 'cursor-move'}
+                  className={
+                    deleteMode
+                      ? 'cursor-pointer hover:opacity-75 transition-opacity'
+                      : connectState && connectState.fromId !== node.id
+                      ? 'cursor-crosshair'
+                      : 'cursor-move'
+                  }
                   onPointerDown={(e) => handlePointerDownNode(e, node)}
+                  onContextMenu={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    setSelectedId(node.id);
+                    setSelectedEdgeId(null);
+                    const pt = toSvgCoords(ev.clientX, ev.clientY);
+                    setContextMenu({
+                      type: 'node',
+                      clientX: ev.clientX,
+                      clientY: ev.clientY,
+                      svgX: pt.x,
+                      svgY: pt.y,
+                      targetId: node.id,
+                    });
+                  }}
                 >
                   {node.shape === 'start' || node.shape === 'end' ? (
                     <rect
@@ -1085,6 +1192,31 @@ export function FlowchartCanvas({
                     </text>
                   ))}
 
+                  {/* Interactive bottom output connection port for non-decision blocks (click to start arrow!) */}
+                  {node.shape !== 'decision' && node.shape !== 'end' && !deleteMode && (
+                    <g
+                      className="cursor-crosshair"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setContextMenu(null);
+                        setSelectedId(node.id);
+                        setSelectedEdgeId(null);
+                        setConnectState({ fromId: node.id, branch: 'default' });
+                        setConnectCursor(getAnchor(node, 'bottom'));
+                      }}
+                    >
+                      <title>Click to connect an arrow from this block</title>
+                      <circle
+                        cx={cx}
+                        cy={node.y + NODE_H}
+                        r="7"
+                        fill="var(--ll-accent-600)"
+                        stroke="#FFFFFF"
+                        strokeWidth="2"
+                      />
+                    </g>
+                  )}
+
                   {/* Inline quick-delete button on the selected SVG block */}
                   {(node.id === selectedId || deleteMode) && (
                     <g
@@ -1103,6 +1235,45 @@ export function FlowchartCanvas({
                 </g>
               );
             })}
+
+            {/* Live preview dashed wire while connecting */}
+            {connectState && connectCursor && (() => {
+              const src = nodeMap.get(connectState.fromId);
+              if (!src) return null;
+              const start =
+                src.shape === 'decision'
+                  ? connectState.branch === 'yes'
+                    ? getAnchor(src, 'left')
+                    : connectState.branch === 'no'
+                    ? getAnchor(src, 'right')
+                    : getAnchor(src, 'bottom')
+                  : getAnchor(src, 'bottom');
+              const stroke =
+                connectState.branch === 'yes'
+                  ? '#059669'
+                  : connectState.branch === 'no'
+                  ? '#E11D48'
+                  : 'var(--ll-accent-600)';
+              return (
+                <line
+                  x1={start.x}
+                  y1={start.y}
+                  x2={connectCursor.x}
+                  y2={connectCursor.y}
+                  stroke={stroke}
+                  strokeWidth={2.5}
+                  strokeDasharray="6 4"
+                  pointerEvents="none"
+                  markerEnd={
+                    connectState.branch === 'yes'
+                      ? 'url(#b-arrow-yes)'
+                      : connectState.branch === 'no'
+                      ? 'url(#b-arrow-no)'
+                      : 'url(#b-arrow-slate)'
+                  }
+                />
+              );
+            })()}
           </svg>
         </div>
 
@@ -1143,6 +1314,7 @@ export function FlowchartCanvas({
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Block Label</label>
                 <input
+                  ref={labelInputRef}
                   type="text"
                   value={selectedNode.label}
                   onChange={(e) => updateNodeLabel(selectedNode.id, e.target.value)}
@@ -1326,21 +1498,95 @@ export function FlowchartCanvas({
                 </select>
               </div>
 
-              <button
-                type="button"
-                onClick={() => deleteEdge(selectedEdge.id)}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-50 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Delete Connection
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => reverseEdge(selectedEdge.id)}
+                  className="inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  Reverse
+                </button>
+                <button
+                  type="button"
+                  onClick={() => deleteEdge(selectedEdge.id)}
+                  className="inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-50 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete
+                </button>
+              </div>
             </div>
           ) : (
             <div className="p-4 rounded-lg bg-slate-50 border border-slate-100 text-xs text-slate-600 space-y-2">
               <p className="font-semibold text-slate-800">Quick tips:</p>
-              <p>• Select any block to change its shape, rename it, add a note, duplicate, nudge, or delete it.</p>
-              <p>• Click any arrow line to retarget it, switch between <strong>Yes</strong> / <strong>No</strong> / Normal, or remove it.</p>
-              <p>• Decision blocks are true diamonds with both green <strong>Yes</strong> and red <strong>No</strong> ports.</p>
+              <p>• <strong>Right-click</strong> the canvas to add blocks right at your cursor.</p>
+              <p>• <strong>Right-click</strong> any block to connect, rename, change shape, duplicate, or delete it.</p>
+              <p>• Click the round port dot on any block (or green <strong>Yes</strong> / red <strong>No</strong> ports on diamonds) to draw a connection arrow.</p>
+            </div>
+          )}
+
+          {/* Quick Add Connection Form (2-click wiring without dragging) */}
+          {graph.nodes.length >= 2 && (
+            <div className="pt-4 border-t border-slate-100 space-y-2.5">
+              <p className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 text-emerald-700" />
+                Quick Connect Blocks
+              </p>
+              <div className="grid grid-cols-1 gap-2">
+                <select
+                  value={quickFrom}
+                  onChange={(e) => setQuickFrom(e.target.value)}
+                  aria-label="Source block"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                >
+                  <option value="">From block...</option>
+                  {graph.nodes.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.label} ({n.shape})
+                    </option>
+                  ))}
+                </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={quickBranch}
+                    onChange={(e) => setQuickBranch(e.target.value as EdgeBranch)}
+                    aria-label="Connection branch type"
+                    className="px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                  >
+                    <option value="default">Normal Arrow</option>
+                    <option value="yes">Yes (True)</option>
+                    <option value="no">No (False)</option>
+                  </select>
+                  <select
+                    value={quickTo}
+                    onChange={(e) => setQuickTo(e.target.value)}
+                    aria-label="Target block"
+                    className="px-2 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                  >
+                    <option value="">To block...</option>
+                    {graph.nodes
+                      .filter((n) => n.id !== quickFrom)
+                      .map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.label}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  disabled={!quickFrom || !quickTo || quickFrom === quickTo}
+                  onClick={() => {
+                    createEdge(quickFrom, quickTo, quickBranch);
+                    setQuickTo('');
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 text-xs font-semibold bg-emerald-700 text-white rounded-md hover:bg-emerald-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Connection
+                </button>
+              </div>
             </div>
           )}
 
@@ -1393,6 +1639,294 @@ export function FlowchartCanvas({
           )}
         </aside>
       </div>
+
+      {/* Right-Click Context Menu (Canvas, Node, or Edge) */}
+      {contextMenu && (() => {
+        const menuW = 224;
+        const menuH = contextMenu.type === 'node' ? 320 : contextMenu.type === 'canvas' ? 270 : 185;
+        const left =
+          typeof window !== 'undefined'
+            ? Math.max(8, Math.min(window.innerWidth - menuW - 8, contextMenu.clientX))
+            : contextMenu.clientX;
+        const top =
+          typeof window !== 'undefined'
+            ? Math.max(8, Math.min(window.innerHeight - menuH - 8, contextMenu.clientY))
+            : contextMenu.clientY;
+        const targetNode =
+          contextMenu.type === 'node' && contextMenu.targetId
+            ? nodeMap.get(contextMenu.targetId) || null
+            : null;
+        const targetEdge =
+          contextMenu.type === 'edge' && contextMenu.targetId
+            ? graph.edges.find((e) => e.id === contextMenu.targetId) || null
+            : null;
+
+        return (
+          <div
+            ref={menuRef}
+            role="menu"
+            onMouseDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            className="fixed z-[90] w-[224px] rounded-xl bg-white border border-slate-200 shadow-2xl py-1.5 text-xs text-slate-800 select-none"
+            style={{ left: `${left}px`, top: `${top}px` }}
+          >
+            {contextMenu.type === 'canvas' && (
+              <>
+                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  Add Block Here
+                </div>
+                {paletteItems.map((item) => (
+                  <button
+                    key={item.shape}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      addNode(item.shape, contextMenu.svgX - NODE_W / 2, contextMenu.svgY - NODE_H / 2);
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-emerald-50 hover:text-emerald-800 text-left cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 opacity-60" />
+                    <span className="font-medium">{item.label}</span>
+                    <span className="ml-auto text-[10px] text-slate-400">{item.hint.split(' ')[0]}</span>
+                  </button>
+                ))}
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    handleAutoLayout();
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-slate-50 text-left cursor-pointer"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 text-slate-500" />
+                  Auto-Arrange Flow
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={past.length === 0}
+                  onClick={() => {
+                    handleUndo();
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-slate-50 text-left cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Undo2 className="w-3.5 h-3.5 text-slate-500" />
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={future.length === 0}
+                  onClick={() => {
+                    handleRedo();
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-slate-50 text-left cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Redo2 className="w-3.5 h-3.5 text-slate-500" />
+                  Redo
+                </button>
+              </>
+            )}
+
+            {targetNode && (
+              <>
+                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400 truncate">
+                  {targetNode.label}
+                </div>
+
+                {connectState && connectState.fromId !== targetNode.id && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      createEdge(connectState.fromId, targetNode.id, connectState.branch);
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 flex items-center gap-2 font-semibold bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-left cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    Connect Here ({connectState.branch === 'yes' ? 'Yes' : connectState.branch === 'no' ? 'No' : 'Arrow'})
+                  </button>
+                )}
+
+                {targetNode.shape === 'decision' ? (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setConnectState({ fromId: targetNode.id, branch: 'yes' });
+                        setConnectCursor(getAnchor(targetNode, 'left'));
+                        setContextMenu(null);
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 text-emerald-800 hover:bg-emerald-50 text-left cursor-pointer font-medium"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                      Connect YES branch
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setConnectState({ fromId: targetNode.id, branch: 'no' });
+                        setConnectCursor(getAnchor(targetNode, 'right'));
+                        setContextMenu(null);
+                      }}
+                      className="w-full px-3 py-1.5 flex items-center gap-2 text-rose-700 hover:bg-rose-50 text-left cursor-pointer font-medium"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                      Connect NO branch
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setConnectState({ fromId: targetNode.id, branch: 'default' });
+                      setConnectCursor(getAnchor(targetNode, 'bottom'));
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 flex items-center gap-2 text-emerald-800 hover:bg-emerald-50 text-left cursor-pointer font-medium"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    Connect Arrow From Here
+                  </button>
+                )}
+
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setSelectedId(targetNode.id);
+                    setSelectedEdgeId(null);
+                    setContextMenu(null);
+                    window.requestAnimationFrame(() => {
+                      labelInputRef.current?.focus();
+                      labelInputRef.current?.select();
+                    });
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-slate-50 text-left cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-slate-500" />
+                  Rename Block
+                </button>
+
+                <div className="px-3 pt-1.5 pb-1">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 mb-1">
+                    Change Shape
+                  </p>
+                  <div className="flex flex-wrap gap-1">
+                    {(['start', 'io', 'process', 'decision', 'end'] as NodeShape[]).map((sh) => (
+                      <button
+                        key={sh}
+                        type="button"
+                        onClick={() => {
+                          updateNodeShape(targetNode.id, sh);
+                          setContextMenu(null);
+                        }}
+                        className={`px-1.5 py-0.5 text-[10px] font-semibold rounded border cursor-pointer capitalize ${
+                          targetNode.shape === sh
+                            ? 'bg-emerald-700 text-white border-emerald-700'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {sh === 'io' ? 'I/O' : sh === 'decision' ? 'If' : sh}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    duplicateNode(targetNode.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-slate-50 text-left cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5 text-slate-500" />
+                  Duplicate Block
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    deleteNode(targetNode.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 text-rose-700 hover:bg-rose-50 text-left cursor-pointer font-medium"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Block
+                </button>
+              </>
+            )}
+
+            {targetEdge && (
+              <>
+                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  Connection Options
+                </div>
+                {(['default', 'yes', 'no'] as EdgeBranch[]).map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      updateEdge(targetEdge.id, { branch: b });
+                      setContextMenu(null);
+                    }}
+                    className={`w-full px-3 py-1.5 flex items-center justify-between hover:bg-slate-50 text-left cursor-pointer ${
+                      (targetEdge.branch || 'default') === b ? 'font-bold text-emerald-700' : ''
+                    }`}
+                  >
+                    <span>
+                      {b === 'default' ? 'Normal Arrow' : b === 'yes' ? 'Yes (True) Branch' : 'No (False) Branch'}
+                    </span>
+                    {(targetEdge.branch || 'default') === b && <span>✓</span>}
+                  </button>
+                ))}
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    reverseEdge(targetEdge.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-slate-50 text-left cursor-pointer"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-slate-500" />
+                  Reverse Direction
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    deleteEdge(targetEdge.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 text-rose-700 hover:bg-rose-50 text-left cursor-pointer font-medium"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Connection
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

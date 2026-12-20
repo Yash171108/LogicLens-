@@ -14,7 +14,8 @@
       ],
       "savedCode": {},
       "savedFlowcharts": {},
-      "lastActive": "2026-12-20T11:19:51.973Z"
+      "lastActive": "2026-12-20T17:12:20.840Z",
+      "bookmarkedIds": []
     },
     {
       "id": "stu-26l274",
@@ -33,7 +34,8 @@
       ],
       "savedCode": {},
       "savedFlowcharts": {},
-      "lastActive": "2026-12-20T11:19:52.085Z"
+      "lastActive": "2026-12-20T11:19:52.085Z",
+      "bookmarkedIds": []
     },
     {
       "id": "adm-01",
@@ -45,10 +47,552 @@
       "solvedIds": [],
       "savedCode": {},
       "savedFlowcharts": {},
-      "lastActive": "2026-12-20T13:26:26.158Z"
+      "lastActive": "2026-12-20T13:26:26.158Z",
+      "bookmarkedIds": []
+    }
+  ],
+  "chapters": [
+    {
+      "id": "getting-started",
+      "number": 1,
+      "title": "Getting Started",
+      "shortDescription": "Quick 3-lesson guide on using the animated 3-lens walkthrough, all Flowchart Builder options, and the C Code & Trace visualizer.",
+      "topics": [
+        "Visual Walkthrough",
+        "Build Flowchart",
+        "Code & Trace"
+      ],
+      "estimatedTime": "15 min",
+      "includeFlowchart": true
+    },
+    {
+      "id": "simple-math",
+      "number": 2,
+      "title": "Simple Math Logic",
+      "shortDescription": "Build sequential input, arithmetic computation, formula translation, and swapping algorithms.",
+      "topics": [
+        "Input / Output",
+        "Arithmetic",
+        "Geometry",
+        "Conversions",
+        "Variable Swap"
+      ],
+      "estimatedTime": "45 min",
+      "includeFlowchart": true
+    },
+    {
+      "id": "conditional",
+      "number": 3,
+      "title": "Conditional Problems",
+      "shortDescription": "Branch execution paths using equality checks, comparisons, divisibility, and multi-rule logic.",
+      "topics": [
+        "If / Else",
+        "Comparisons",
+        "Modulus",
+        "Leap Year",
+        "Triangle Check"
+      ],
+      "estimatedTime": "50 min",
+      "includeFlowchart": true
+    },
+    {
+      "id": "looping",
+      "number": 4,
+      "title": "Looping Problems",
+      "shortDescription": "Automate repetition for series, digits, prime numbers, GCD/LCM, Fibonacci, and star patterns.",
+      "topics": [
+        "For & While",
+        "Accumulators",
+        "Number Theory",
+        "Fibonacci",
+        "Patterns"
+      ],
+      "estimatedTime": "90 min",
+      "includeFlowchart": true
+    },
+    {
+      "id": "operators",
+      "number": 5,
+      "title": "Operators & Expressions",
+      "shortDescription": "Trace arithmetic, unary, relational, logical, assignment, ternary, bitwise, comma, sizeof, and precedence traps.",
+      "topics": [
+        "Arithmetic & Unary",
+        "Bitwise",
+        "Ternary",
+        "Precedence",
+        "sizeof & Library"
+      ],
+      "estimatedTime": "75 min",
+      "includeFlowchart": false
+    },
+    {
+      "id": "combo-operators",
+      "number": 6,
+      "title": "Combination of Operators",
+      "shortDescription": "Decode multi-operator expressions combining increments, shifts, short-circuit logic, and evaluation order.",
+      "topics": [
+        "Mixed Precedence",
+        "Comma Chains",
+        "Post vs Pre",
+        "Short-Circuit"
+      ],
+      "estimatedTime": "45 min",
+      "includeFlowchart": false
+    },
+    {
+      "id": "control-statements",
+      "number": 7,
+      "title": "Control Statements",
+      "shortDescription": "Master simple if, nested if-else, else-if ladders, switch-case, while, do-while, for, break, continue, and goto.",
+      "topics": [
+        "Dangling Else",
+        "Switch Fallthrough",
+        "Loop Control",
+        "Nested Loops",
+        "break / continue / goto"
+      ],
+      "estimatedTime": "80 min",
+      "includeFlowchart": false
     }
   ],
   "questions": [
+    {
+      "id": "gs-1",
+      "chapterId": "getting-started",
+      "order": 1,
+      "shortTitle": "How to Use the Animated Flow",
+      "prompt": "Learn how the Visual Logic Walkthrough animates every problem step by step. Switch between the Number Lens, Story Lens, and Science Lens, use Play/Pause/Prev/Next/Scrubber/Speed controls, and edit Test Inputs to watch the logic update live.",
+      "subtopic": "Orientation · Lesson 1",
+      "difficulty": "Easy",
+      "points": 5,
+      "summary": "Master the 3-lens Visual Logic Walkthrough, playback controls, and live test inputs.",
+      "hints": [
+        "Click \"Number Lens\", \"Story Lens\", and \"Science Lens\" at the top right of the walkthrough card to see the exact same step explained three different ways.",
+        "Use Play, Pause, Prev, Next, Replay, the timeline scrubber, and the Speed dropdown to move at your own pace.",
+        "Change any number inside the Test Inputs box above the walkthrough to instantly recompute every step."
+      ],
+      "lenses": {
+        "intuitive": "Think of the Visual Logic Walkthrough like a slow-motion replay camera for problem solving. You can watch the same play from three camera angles: Number Lens (math tiles and trace table), Story Lens (real-life analogy), and Science Lens (biology, physics, or chemistry model).",
+        "algorithmic": "1. Open the \"1. Visual Walkthrough\" tab.\n2. Edit the Test Inputs (try changing 1234 to 509) — the steps update immediately.\n3. Switch between Number Lens, Story Lens, and Science Lens on any step.\n4. Click Play or Next to watch how each variable changes and read \"Why this step?\".\n5. Use Replay or the slider to review any tricky step before moving to Code & Trace.",
+        "codeMemory": "No code is required in this first lesson. Try bookmarking this lesson with the Bookmark button at the top right so you can always revisit the guide from your sidebar."
+      },
+      "sampleInputs": [
+        {
+          "name": "n",
+          "label": "Try Input (n)",
+          "defaultValue": "1234"
+        }
+      ],
+      "sampleOutput": "4321",
+      "testCases": [
+        {
+          "label": "Default example",
+          "inputs": [
+            1234
+          ],
+          "inputSummary": "n = 1234",
+          "expectedOutput": "4321"
+        },
+        {
+          "label": "Another number",
+          "inputs": [
+            509
+          ],
+          "inputSummary": "n = 509",
+          "expectedOutput": "905"
+        }
+      ],
+      "starterPython": "",
+      "solutionPython": "# Orientation lesson — practice switching the 3 lenses above!\n",
+      "solutionC": "#include <stdio.h>\n\nint main() {\n    int n;\n    scanf(\"%d\", &n);\n    printf(\"%d\\n\", n);\n    return 0;\n}\n",
+      "flowchart": {
+        "nodes": [
+          {
+            "id": "n1",
+            "shape": "start",
+            "label": "Start",
+            "x": 250,
+            "y": 36,
+            "note": "Begin program execution."
+          },
+          {
+            "id": "n2",
+            "shape": "io",
+            "label": "Read n",
+            "x": 250,
+            "y": 132,
+            "note": "Collect values from user input."
+          },
+          {
+            "id": "nDec",
+            "shape": "decision",
+            "label": "Choose Lens?",
+            "x": 250,
+            "y": 236,
+            "note": "Evaluate branch condition (Yes or No)."
+          },
+          {
+            "id": "nYes",
+            "shape": "io",
+            "label": "Play / Next",
+            "x": 96,
+            "y": 368,
+            "note": "Watch the step-by-step animation and read Why this step?."
+          },
+          {
+            "id": "nNo",
+            "shape": "io",
+            "label": "Change Input",
+            "x": 404,
+            "y": 368,
+            "note": "Edit Test Inputs to recompute every step live."
+          },
+          {
+            "id": "nEnd",
+            "shape": "end",
+            "label": "Stop",
+            "x": 250,
+            "y": 478,
+            "note": "End of program."
+          }
+        ],
+        "edges": [
+          {
+            "id": "e1",
+            "from": "n1",
+            "to": "n2",
+            "branch": "default"
+          },
+          {
+            "id": "eToDec",
+            "from": "n2",
+            "to": "nDec",
+            "branch": "default"
+          },
+          {
+            "id": "eYes",
+            "from": "nDec",
+            "to": "nYes",
+            "branch": "yes",
+            "label": "Yes"
+          },
+          {
+            "id": "eNo",
+            "from": "nDec",
+            "to": "nNo",
+            "branch": "no",
+            "label": "No"
+          },
+          {
+            "id": "eYesEnd",
+            "from": "nYes",
+            "to": "nEnd",
+            "branch": "default"
+          },
+          {
+            "id": "eNoEnd",
+            "from": "nNo",
+            "to": "nEnd",
+            "branch": "default"
+          }
+        ]
+      },
+      "source": "Getting Started Guide"
+    },
+    {
+      "id": "gs-2",
+      "chapterId": "getting-started",
+      "order": 2,
+      "shortTitle": "All Build Flowchart Options",
+      "prompt": "Explore every tool available inside the \"2. Build Flowchart\" tab: adding Start/End, Input/Output, Process, and Diamond Decision blocks, drawing connectors (including Yes and No branches), moving blocks, Undo/Redo, two-click Delete Mode, Delete Selected, and Load Reference.",
+      "subtopic": "Orientation · Lesson 2",
+      "difficulty": "Easy",
+      "points": 5,
+      "summary": "Learn every shape, connector, Yes/No diamond branch, and editing control in the Flowchart Builder.",
+      "hints": [
+        "Click \"2. Build Flowchart\" to open the interactive canvas — blocks expand downward automatically with easy scrolling.",
+        "Use the diamond Decision block whenever a question has two paths; connect one edge labeled \"Yes\" and another labeled \"No\".",
+        "To delete any block or arrow quickly, turn on Delete Mode and click the item twice — or select it and click Delete Selected."
+      ],
+      "lenses": {
+        "intuitive": "The Flowchart Builder is like a magnetic whiteboard for planning logic before coding:\n• Oval (Start / Stop) marks where the program begins and ends.\n• Parallelogram (Input / Output) reads inputs or prints answers.\n• Rectangle (Process) does calculations like sum = a + b.\n• Diamond (Decision) asks a Yes/No question and splits into two clear paths.",
+        "algorithmic": "All options inside Build Flowchart:\n1. Add Block buttons: Start, Input/Output, Process, Decision (Diamond), Stop.\n2. Drag & Drop: drag any block anywhere; the canvas expands downward automatically.\n3. Double-click or edit label: rename what each block does.\n4. Connect blocks: choose source → target (Decision blocks give both Yes and No branch options!).\n5. Two-click Delete Mode & Delete Selected: remove mistakes effortlessly.\n6. Undo / Redo: step backward or forward through your edits.\n7. Load Reference: load the sample diagram anytime to compare with yours.",
+        "codeMemory": "You will use the Flowchart Builder throughout Simple Math Logic, Conditional Problems, and Looping Problems. After looping problems, chapters focus directly on algorithms and writing C code."
+      },
+      "sampleInputs": [
+        {
+          "name": "n",
+          "label": "Sample Value (n)",
+          "defaultValue": "8"
+        }
+      ],
+      "sampleOutput": "Even",
+      "testCases": [
+        {
+          "label": "Yes path (even)",
+          "inputs": [
+            8
+          ],
+          "inputSummary": "n = 8",
+          "expectedOutput": "Even"
+        },
+        {
+          "label": "No path (odd)",
+          "inputs": [
+            5
+          ],
+          "inputSummary": "n = 5",
+          "expectedOutput": "Odd"
+        }
+      ],
+      "starterPython": "",
+      "solutionPython": "# Practice all Flowchart Builder options in Tab 2!\n",
+      "solutionC": "#include <stdio.h>\n\nint main() {\n    int n;\n    scanf(\"%d\", &n);\n    if (n % 2 == 0) {\n        printf(\"Even\\n\");\n    } else {\n        printf(\"Odd\\n\");\n    }\n    return 0;\n}\n",
+      "flowchart": {
+        "nodes": [
+          {
+            "id": "n1",
+            "shape": "start",
+            "label": "Start",
+            "x": 250,
+            "y": 36,
+            "note": "Begin program execution."
+          },
+          {
+            "id": "n2",
+            "shape": "io",
+            "label": "Add Blocks",
+            "x": 250,
+            "y": 132,
+            "note": "Collect values from user input."
+          },
+          {
+            "id": "nDec",
+            "shape": "decision",
+            "label": "Need a Decision?",
+            "x": 250,
+            "y": 236,
+            "note": "Evaluate branch condition (Yes or No)."
+          },
+          {
+            "id": "nYes",
+            "shape": "io",
+            "label": "Diamond (Yes / No)",
+            "x": 96,
+            "y": 368,
+            "note": "Wire both Yes and No branches from the diamond block."
+          },
+          {
+            "id": "nNo",
+            "shape": "io",
+            "label": "Process Box",
+            "x": 404,
+            "y": 368,
+            "note": "Connect sequential blocks from top to bottom."
+          },
+          {
+            "id": "nEnd",
+            "shape": "end",
+            "label": "Stop",
+            "x": 250,
+            "y": 478,
+            "note": "End of program."
+          }
+        ],
+        "edges": [
+          {
+            "id": "e1",
+            "from": "n1",
+            "to": "n2",
+            "branch": "default"
+          },
+          {
+            "id": "eToDec",
+            "from": "n2",
+            "to": "nDec",
+            "branch": "default"
+          },
+          {
+            "id": "eYes",
+            "from": "nDec",
+            "to": "nYes",
+            "branch": "yes",
+            "label": "Yes"
+          },
+          {
+            "id": "eNo",
+            "from": "nDec",
+            "to": "nNo",
+            "branch": "no",
+            "label": "No"
+          },
+          {
+            "id": "eYesEnd",
+            "from": "nYes",
+            "to": "nEnd",
+            "branch": "default"
+          },
+          {
+            "id": "eNoEnd",
+            "from": "nNo",
+            "to": "nEnd",
+            "branch": "default"
+          }
+        ]
+      },
+      "source": "Getting Started Guide"
+    },
+    {
+      "id": "gs-3",
+      "chapterId": "getting-started",
+      "order": 3,
+      "shortTitle": "How Code & Trace Works",
+      "prompt": "Practice writing a short C program in the \"3. Code & Trace\" tab, using color-highlighted syntax, automatic indentation (Tab & Enter), Format, visible Sample Test Cases, Custom Input, and the single-screen step-by-step memory visualizer.",
+      "subtopic": "Orientation · Lesson 3",
+      "difficulty": "Easy",
+      "points": 5,
+      "summary": "Write C code with colors and auto-indent, test custom inputs, and step through memory frames.",
+      "hints": [
+        "Notice the colors while you type: data types like int/float, functions like printf/scanf, keywords like if/else/for, strings, and numbers each have their own color.",
+        "Press Enter after \"{\" or press Tab to indent smoothly — or click \"Format\" to tidy your indentation in one click.",
+        "Try typing a mistake (like \"]\" instead of \"}\") and click Visualize Execution to see the error explained in simple words."
+      ],
+      "lenses": {
+        "intuitive": "Code & Trace gives you X-ray vision into your C program. Instead of guessing why an answer came out wrong, click \"Visualize Execution\" and watch the arrow walk down one line at a time while every variable box updates beside it — all fitting right inside your window.",
+        "algorithmic": "1. Open the \"3. Code & Trace\" tab.\n2. Type your C code (use Tab/Enter for clean indentation, or click Format).\n3. Click any visible Sample Test Case to load its input, OR type your own value in Custom Input.\n4. Click \"Visualize Execution\" — the entire trace (controls, colored code, current explanation, memory boxes, and stdout) fits in one screen.\n5. Use Prev / Next / Play / slider to inspect every variable change.\n6. If you make a typo (missing \";\", \"]\" instead of \"}\", undeclared variable), read the plain-English fix suggestion.",
+        "codeMemory": "Sample program to try typing yourself:\n#include <stdio.h>\nint main() {\n    int n;\n    scanf(\"%d\", &n);\n    if (n > 0) {\n        printf(\"Positive\");\n    } else if (n < 0) {\n        printf(\"Negative\");\n    } else {\n        printf(\"Zero\");\n    }\n    return 0;\n}"
+      },
+      "sampleInputs": [
+        {
+          "name": "n",
+          "label": "Number (n)",
+          "defaultValue": "-5"
+        }
+      ],
+      "sampleOutput": "Negative",
+      "testCases": [
+        {
+          "label": "Positive number",
+          "inputs": [
+            12
+          ],
+          "inputSummary": "n = 12",
+          "expectedOutput": "Positive"
+        },
+        {
+          "label": "Negative number",
+          "inputs": [
+            -5
+          ],
+          "inputSummary": "n = -5",
+          "expectedOutput": "Negative"
+        },
+        {
+          "label": "Zero",
+          "inputs": [
+            0
+          ],
+          "inputSummary": "n = 0",
+          "expectedOutput": "Zero"
+        }
+      ],
+      "starterPython": "",
+      "solutionPython": "# Try typing the C program in Tab 3 and tracing it!\n",
+      "solutionC": "#include <stdio.h>\n\nint main() {\n    int n;\n    scanf(\"%d\", &n);\n    if (n > 0) {\n        printf(\"Positive\");\n    } else if (n < 0) {\n        printf(\"Negative\");\n    } else {\n        printf(\"Zero\");\n    }\n    return 0;\n}\n",
+      "flowchart": {
+        "nodes": [
+          {
+            "id": "n1",
+            "shape": "start",
+            "label": "Start",
+            "x": 250,
+            "y": 36,
+            "note": "Begin program execution."
+          },
+          {
+            "id": "n2",
+            "shape": "io",
+            "label": "Write C Code",
+            "x": 250,
+            "y": 132,
+            "note": "Collect values from user input."
+          },
+          {
+            "id": "nDec",
+            "shape": "decision",
+            "label": "Any Typo?",
+            "x": 250,
+            "y": 236,
+            "note": "Evaluate branch condition (Yes or No)."
+          },
+          {
+            "id": "nYes",
+            "shape": "io",
+            "label": "Read Simple Error",
+            "x": 96,
+            "y": 368,
+            "note": "Fix the highlighted line using the plain-English tip."
+          },
+          {
+            "id": "nNo",
+            "shape": "io",
+            "label": "Step Memory Frames",
+            "x": 404,
+            "y": 368,
+            "note": "Step through variables and printed output in one window."
+          },
+          {
+            "id": "nEnd",
+            "shape": "end",
+            "label": "Stop",
+            "x": 250,
+            "y": 478,
+            "note": "End of program."
+          }
+        ],
+        "edges": [
+          {
+            "id": "e1",
+            "from": "n1",
+            "to": "n2",
+            "branch": "default"
+          },
+          {
+            "id": "eToDec",
+            "from": "n2",
+            "to": "nDec",
+            "branch": "default"
+          },
+          {
+            "id": "eYes",
+            "from": "nDec",
+            "to": "nYes",
+            "branch": "yes",
+            "label": "Yes"
+          },
+          {
+            "id": "eNo",
+            "from": "nDec",
+            "to": "nNo",
+            "branch": "no",
+            "label": "No"
+          },
+          {
+            "id": "eYesEnd",
+            "from": "nYes",
+            "to": "nEnd",
+            "branch": "default"
+          },
+          {
+            "id": "eNoEnd",
+            "from": "nNo",
+            "to": "nEnd",
+            "branch": "default"
+          }
+        ]
+      },
+      "source": "Getting Started Guide"
+    },
     {
       "id": "sm-1",
       "chapterId": "simple-math",

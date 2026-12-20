@@ -68,9 +68,14 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => handleNav('chapters')}
-          className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap cursor-pointer"
+          className="inline-flex items-center gap-2.5 font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap cursor-pointer"
         >
-          {APP_CONFIG.name}
+          <img
+            src="/assets/aistudio/file_000000000a0482118f09e77c4bfdf3c2_44eea988.png"
+            alt="LogicLens logo"
+            className="w-8 h-8 rounded-lg object-cover shrink-0 shadow-sm"
+          />
+          <span>{APP_CONFIG.name}</span>
         </button>
         {showClose && (
           <button
@@ -197,21 +202,41 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => handleNav('chapters')}
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-2 font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap cursor-pointer"
           >
-            {APP_CONFIG.name}
+            <img
+              src="/assets/aistudio/file_000000000a0482118f09e77c4bfdf3c2_44eea988.png"
+              alt="LogicLens logo"
+              className="w-7 h-7 rounded-lg object-cover shrink-0 shadow-sm"
+            />
+            <span>{APP_CONFIG.name}</span>
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => handleNav('bookmarks')}
-          aria-label="Open bookmarks"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
-        >
-          <Bookmark className="w-3.5 h-3.5 text-emerald-700" />
-          <span className="font-mono tabular-nums">{user.bookmarkedIds.length}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleNav('builder')}
+            aria-label="Open Flowchart Builder"
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border rounded-md cursor-pointer ${
+              view === 'builder'
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <GitBranch className="w-3.5 h-3.5" />
+            <span className="hidden xs:inline">Flow</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleNav('bookmarks')}
+            aria-label="Open bookmarks"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
+          >
+            <Bookmark className="w-3.5 h-3.5 text-emerald-700" />
+            <span className="font-mono tabular-nums">{user.bookmarkedIds.length}</span>
+          </button>
+        </div>
       </header>
 
       {/* Mobile slide-out drawer */}

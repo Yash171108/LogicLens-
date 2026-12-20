@@ -9,12 +9,15 @@ import {
   Play,
   RotateCcw,
 } from 'lucide-react';
+import { highlightCLine } from '../lib/cSyntax';
+import { lookupCodeConcept, type ConceptEntry } from '../lib/conceptGlossary';
 import {
   buildWalkthroughSteps,
   type LensTile,
   type WalkthroughLens,
 } from '../lib/walkthroughEngine';
 import type { Question } from '../types';
+import { ConceptTooltipCard, GlossaryText } from './GlossaryText';
 
 interface VisualLogicWalkthroughProps {
   question: Question;
@@ -80,6 +83,12 @@ export function VisualLogicWalkthrough({
   const [playing, setPlaying] = useState(false);
   const [speedMs, setSpeedMs] = useState(1300);
   const [showCodeChip, setShowCodeChip] = useState(!hideCodeChipByDefault);
+  const [chipTooltip, setChipTooltip] = useState<{
+    entry: ConceptEntry;
+    x: number;
+    y: number;
+    placeBelow: boolean;
+  } | null>(null);
 
   // Reset cleanly when switching problem or editing inputs
   useEffect(() => {
@@ -162,7 +171,7 @@ export function VisualLogicWalkthrough({
         {/* Step Heading + Single-Line C Snippet Chip (respects no-spoon-feeding toggle in Tab 3) */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <h3 className="text-sm sm:text-base font-bold text-slate-900 font-display">
-            {current.title}
+            <GlossaryText text={current.title} />
           </h3>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -174,7 +183,32 @@ export function VisualLogicWalkthrough({
                   color: 'var(--ll-code-chip-text)',
                 }}
               >
-                {current.codeSnippet}
+                {highlightCLine(current.codeSnippet).map((tok, idx) => {
+                  const entry =
+                    tok.kind !== 'plain' && tok.kind !== 'comment' && tok.kind !== 'number'
+                      ? lookupCodeConcept(tok.text)
+                      : null;
+                  if (!entry) return <span key={idx}>{tok.text}</span>;
+                  return (
+                    <span
+                      key={idx}
+                      className="ll-code-term cursor-help text-amber-200 hover:text-white"
+                      onMouseEnter={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const placeBelow = rect.top < 150;
+                        setChipTooltip({
+                          entry,
+                          x: rect.left + rect.width / 2,
+                          y: placeBelow ? rect.bottom : rect.top,
+                          placeBelow,
+                        });
+                      }}
+                      onMouseLeave={() => setChipTooltip(null)}
+                    >
+                      {tok.text}
+                    </span>
+                  );
+                })}
               </code>
             ) : (
               <button
@@ -324,7 +358,7 @@ export function VisualLogicWalkthrough({
             </div>
 
             <p className="text-xs sm:text-sm text-slate-800 leading-relaxed pt-1">
-              {current.story.narration}
+              <GlossaryText text={current.story.narration} />
             </p>
           </div>
         )}
@@ -371,7 +405,7 @@ export function VisualLogicWalkthrough({
             </div>
 
             <p className="text-xs sm:text-sm text-slate-800 leading-relaxed pt-1">
-              {current.science.narration}
+              <GlossaryText text={current.science.narration} />
             </p>
           </div>
         )}
@@ -386,7 +420,7 @@ export function VisualLogicWalkthrough({
         >
           <p className="text-slate-800 leading-relaxed">
             <strong className="text-slate-900 mr-1.5">Why this step?</strong>
-            {current.why}
+            <GlossaryText text={current.why} />
           </p>
           {onAskTutor && (
             <button
@@ -486,6 +520,7 @@ export function VisualLogicWalkthrough({
           </select>
         </label>
       </div>
+      <ConceptTooltipCard tooltip={chipTooltip} />
     </div>
   );
 }

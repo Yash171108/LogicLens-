@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowLeft, Bookmark, CheckCircle2, ChevronRight, Search } from 'lucide-react';
 import { FLOWCHART_DEFAULT_IDS } from '../data/chapters';
 import type { AuthUser, Chapter, Difficulty, Question } from '../types';
+import { GlossaryText } from './GlossaryText';
 
 interface ChaptersViewProps {
   chapters: Chapter[];
@@ -81,7 +82,7 @@ export function ChaptersView({
               {activeChapter.title}
             </h1>
             <p className="text-sm sm:text-base text-slate-600 mt-2 max-w-2xl">
-              {activeChapter.shortDescription}
+              <GlossaryText text={activeChapter.shortDescription} />
             </p>
           </div>
           {user && (
@@ -123,10 +124,9 @@ export function ChaptersView({
 
         {/* Stacked vertical list (1 below the other, HackerRank style per DT_project_changes PDF) */}
         <div className="space-y-4">
-          {chapterQuestions.map((q, idx) => {
+          {chapterQuestions.map((q) => {
             const isSolved = solvedSet.has(q.id);
             const isBookmarked = bookmarkedSet.has(q.id);
-            const isPrimary = !isSolved && idx === 0;
             return (
               <article
                 key={q.id}
@@ -187,17 +187,17 @@ export function ChaptersView({
                     </button>
                   </div>
 
-                  <p className="text-sm text-slate-600 leading-relaxed">{q.summary}</p>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    <GlossaryText text={q.summary} />
+                  </p>
 
                   <div className="pt-2">
                     <button
                       onClick={() => onOpenQuestion(q)}
                       className={`w-full py-2.5 px-5 text-sm font-semibold rounded-lg transition-colors cursor-pointer ${
-                        isPrimary
-                          ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                          : isSolved
+                        isSolved
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
-                          : 'bg-white text-slate-900 border border-slate-300 hover:border-emerald-600 hover:text-emerald-800'
+                          : 'bg-emerald-700 text-white shadow-sm hover:bg-emerald-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/35'
                       }`}
                     >
                       {isSolved ? 'Review Challenge' : 'Solve Challenge'}
