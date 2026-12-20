@@ -1,0 +1,6 @@
+{
+  "name": "LogicLens",
+  "description": "Interactive problem-solving studio with 3-lens explanations, animated flowcharts, drag-and-drop algorithm building, live code tracing, and an AI tutor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
