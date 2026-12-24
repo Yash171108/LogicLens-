@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  BarChart3,
   Bookmark,
   BookOpen,
   Code2,
@@ -26,6 +27,7 @@ interface SidebarProps {
   onChangePalette: (palette: PaletteId) => void;
   onNavigate: (view: AppView) => void;
   onOpenTutor: () => void;
+  onUpdateRollNo?: (rollNo: string) => void;
   onLogout: () => void;
 }
 
@@ -37,28 +39,47 @@ export function Sidebar({
   onChangePalette,
   onNavigate,
   onOpenTutor,
+  onUpdateRollNo,
   onLogout,
 }: SidebarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [editingRoll, setEditingRoll] = useState(false);
+  const [rollDraft, setRollDraft] = useState(user.rollNo || '');
 
+  const isAdmin = user.role === 'admin';
+
+  // Teachers/Admins only see Chapters (student progress analytics) and Admin Console.
+  // Bookmarks, Flowchart Builder, Code Lab, and AI Tutor are excluded for admins.
   const navItems: {
     id: AppView;
     label: string;
     icon: typeof BookOpen;
     count?: number;
-  }[] = [
-    { id: 'chapters', label: 'Chapters', icon: BookOpen },
-    { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark, count: user.bookmarkedIds.length },
-    { id: 'builder', label: 'Flowchart Builder', icon: GitBranch },
-    { id: 'codelab', label: 'Code Lab', icon: Code2 },
-    ...(user.role === 'admin' ? [{ id: 'admin' as AppView, label: 'Admin Console', icon: ShieldCheck }] : []),
-  ];
+  }[] = isAdmin
+    ? [
+        { id: 'chapters', label: 'Chapters', icon: BarChart3 },
+        { id: 'admin', label: 'Admin Console', icon: ShieldCheck },
+      ]
+    : [
+        { id: 'chapters', label: 'Chapters', icon: BookOpen },
+        { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark, count: user.bookmarkedIds.length },
+        { id: 'builder', label: 'Flowchart Builder', icon: GitBranch },
+        { id: 'codelab', label: 'Code Lab', icon: Code2 },
+      ];
 
   const isActive = (id: AppView) => view === id || (id === 'chapters' && view === 'workspace');
 
   const handleNav = (id: AppView) => {
     onNavigate(id);
     setMobileOpen(false);
+  };
+
+  const handleSaveRoll = () => {
+    const cleaned = rollDraft.trim().toUpperCase();
+    if (cleaned && onUpdateRollNo) {
+      onUpdateRollNo(cleaned);
+    }
+    setEditingRoll(false);
   };
 
   const renderSidebarBody = (showClose: boolean) => (
@@ -122,19 +143,21 @@ export function Sidebar({
           );
         })}
 
-        <div className="pt-3 mt-3 border-t border-slate-100">
-          <button
-            type="button"
-            onClick={() => {
-              onOpenTutor();
-              setMobileOpen(false);
-            }}
-            className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium text-amber-800 bg-amber-50/70 hover:bg-amber-50 rounded-lg border border-amber-200 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Lightbulb className="w-4 h-4 shrink-0" />
-            <span>AI Tutor</span>
-          </button>
-        </div>
+        {!isAdmin && (
+          <div className="pt-3 mt-3 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenTutor();
+                setMobileOpen(false);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium text-amber-800 bg-amber-50/70 hover:bg-amber-50 rounded-lg border border-amber-200 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Lightbulb className="w-4 h-4 shrink-0" />
+              <span>AI Tutor</span>
+            </button>
+          </div>
+        )}
       </nav>
 
       {/* Bottom controls: Theme picker + User profile + Sign Out */}
@@ -159,15 +182,50 @@ export function Sidebar({
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-slate-900 truncate">{user.name}</p>
               <p className="text-[11px] font-mono text-slate-500 truncate">
-                {user.role === 'admin' ? 'Faculty Admin' : user.rollNo}
+                {isAdmin ? 'Faculty Admin' : user.rollNo || 'No roll no.'}
               </p>
             </div>
           </div>
 
-          {user.role === 'student' && (
-            <p className="text-[11px] font-mono tabular-nums text-slate-600">
-              {user.solvedIds.length}/{totalQuestions} solved · {user.totalPoints} pts
-            </p>
+          {!isAdmin && (
+            <>
+              {editingRoll ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={rollDraft}
+                    onChange={(e) => setRollDraft(e.target.value)}
+                    placeholder="e.g. 26L274"
+                    className="flex-1 min-w-0 px-2 py-1 text-[11px] font-mono bg-white border border-slate-300 rounded"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveRoll}
+                    className="px-2 py-1 text-[11px] font-semibold text-white bg-emerald-700 rounded cursor-pointer"
+                  >
+                    Save
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span className="font-mono tabular-nums truncate">
+                    {user.solvedIds.length}/{totalQuestions} solved · {user.totalPoints} pts
+                  </span>
+                  {onUpdateRollNo && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRollDraft(user.rollNo || '');
+                        setEditingRoll(true);
+                      }}
+                      className="text-emerald-700 hover:underline shrink-0 cursor-pointer"
+                    >
+                      {user.rollNo ? 'Edit ID' : 'Add Roll'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
           <button
@@ -213,30 +271,19 @@ export function Sidebar({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => handleNav('builder')}
-            aria-label="Open Flowchart Builder"
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border rounded-md cursor-pointer ${
-              view === 'builder'
-                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                : 'text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <GitBranch className="w-3.5 h-3.5" />
-            <span className="hidden xs:inline">Flow</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleNav('bookmarks')}
-            aria-label="Open bookmarks"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
-          >
-            <Bookmark className="w-3.5 h-3.5 text-emerald-700" />
-            <span className="font-mono tabular-nums">{user.bookmarkedIds.length}</span>
-          </button>
-        </div>
+        {!isAdmin && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleNav('bookmarks')}
+              aria-label="Open bookmarks"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer"
+            >
+              <Bookmark className="w-3.5 h-3.5 text-emerald-700" />
+              <span className="font-mono tabular-nums">{user.bookmarkedIds.length}</span>
+            </button>
+          </div>
+        )}
       </header>
 
       {/* Mobile slide-out drawer */}

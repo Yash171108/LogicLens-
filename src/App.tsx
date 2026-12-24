@@ -3,23 +3,53 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
-import { GitBranch, Lightbulb } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { Lightbulb } from 'lucide-react';
+import { AdminChaptersProgress } from './components/AdminChaptersProgress';
 import { AdminPage } from './components/AdminPage';
 import { AiTutorDrawer } from './components/AiTutorDrawer';
 import { AuthGate } from './components/AuthGate';
 import { BookmarksView } from './components/BookmarksView';
 import { ChaptersView } from './components/ChaptersView';
 import { CodeTraceVisualizer } from './components/CodeTraceVisualizer';
-import { FlowchartCanvas } from './components/FlowchartCanvas';
+import { FlowchartBuilderPage } from './components/FlowchartBuilderPage';
 import { ProblemWorkspace } from './components/ProblemWorkspace';
 import { Sidebar, type AppView } from './components/Sidebar';
 import { APP_CONFIG } from './config/appConfig';
-import { CHAPTERS, FLOWCHART_DEFAULT_IDS } from './data/chapters';
+import { CHAPTERS } from './data/chapters';
 import { SEED_QUESTIONS } from './data/questions';
 import { api, setStoredToken } from './lib/api';
+import { sortChapters } from './lib/chapterOrder';
+import { auth, testConnection } from './lib/firebase';
+import {
+  loadCatalogFromFirestore,
+  loadOrCreateUserProfile,
+  saveProgressPatch,
+  saveUserRollNo,
+} from './lib/firestoreStore';
 import { applyPalette, getStoredPalette, type PaletteId } from './lib/palettes';
 import type { AuthUser, Chapter, FlowchartGraph, Question } from './types';
+
+const GOOGLE_INTENT_KEY = 'll_google_intent';
+
+function readGoogleIntent(): 'student' | 'admin' | null {
+  try {
+    const val = window.sessionStorage.getItem(GOOGLE_INTENT_KEY);
+    return val === 'student' || val === 'admin' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeGoogleIntent(intent: 'student' | 'admin' | null) {
+  try {
+    if (intent) window.sessionStorage.setItem(GOOGLE_INTENT_KEY, intent);
+    else window.sessionStorage.removeItem(GOOGLE_INTENT_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const DEFAULT_C_SANDBOX_SAMPLE = `#include <stdio.h>
 
@@ -39,44 +69,18 @@ int main() {
 }
 `;
 
-const DEFAULT_BUILDER_GRAPH: FlowchartGraph = {
-  nodes: [
-    { id: 'b1', shape: 'start', label: 'Start', x: 250, y: 40 },
-    { id: 'b2', shape: 'io', label: 'Read n', x: 250, y: 145 },
-    { id: 'b3', shape: 'decision', label: 'n % 2 == 0 ?', x: 250, y: 250 },
-    { id: 'b4', shape: 'io', label: 'Print "Even"', x: 76, y: 392 },
-    { id: 'b5', shape: 'io', label: 'Print "Odd"', x: 424, y: 392 },
-    { id: 'b6', shape: 'end', label: 'Stop', x: 250, y: 504 },
-  ],
-  edges: [
-    { id: 'be1', from: 'b1', to: 'b2', branch: 'default' },
-    { id: 'be2', from: 'b2', to: 'b3', branch: 'default' },
-    { id: 'be3', from: 'b3', to: 'b4', branch: 'yes', label: 'Yes' },
-    { id: 'be4', from: 'b3', to: 'b5', branch: 'no', label: 'No' },
-    { id: 'be5', from: 'b4', to: 'b6', branch: 'default' },
-    { id: 'be6', from: 'b5', to: 'b6', branch: 'default' },
-  ],
-};
-
-function chapterHasFlowchart(chapter: Chapter | null): boolean {
-  if (!chapter) return false;
-  return typeof chapter.includeFlowchart === 'boolean'
-    ? chapter.includeFlowchart
-    : FLOWCHART_DEFAULT_IDS.has(chapter.id);
-}
-
 export default function App() {
   const [view, setView] = useState<AppView>('chapters');
   const [chapters, setChapters] = useState<Chapter[]>(CHAPTERS);
   const [questions, setQuestions] = useState<Question[]>(SEED_QUESTIONS);
+  const [hasCloudCatalog, setHasCloudCatalog] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
 
-  // Standalone Builder & Code Lab states (Code Lab starts blank — no spoon-feeding!)
+  // Code Lab sandbox starts blank
   const [playgroundCode, setPlaygroundCode] = useState('');
-  const [sandboxGraph, setSandboxGraph] = useState<FlowchartGraph>(DEFAULT_BUILDER_GRAPH);
 
   // Student-selectable color palette (persisted in localStorage)
   const [palette, setPalette] = useState<PaletteId>(() => getStoredPalette());
@@ -85,7 +89,7 @@ export default function App() {
     applyPalette(palette);
   }, [palette]);
 
-  // AI Tutor drawer
+  // AI Tutor drawer (students only)
   const [tutorOpen, setTutorOpen] = useState(false);
   const [tutorContext, setTutorContext] = useState<{
     questionTitle?: string;
@@ -94,28 +98,99 @@ export default function App() {
     userCode?: string;
     presetMode?: 'eli10' | 'chat';
   }>({});
+  const workspaceCtxRef = useRef<{ activeLens: string; userCode: string }>({
+    activeLens: 'number',
+    userCode: '',
+  });
+  const handleWorkspaceContextChange = useCallback(
+    (ctx: { activeLens: string; userCode: string }) => {
+      workspaceCtxRef.current = ctx;
+    },
+    []
+  );
 
+  // Hybrid Auth Readiness Gate: Firebase Google Sign-In + server-side Roll No./Admin credentials
   useEffect(() => {
-    api.getBootstrap()
-      .then((res) => {
-        if (res.chapters?.length) setChapters(res.chapters);
+    void testConnection();
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!active) return;
+
+      if (firebaseUser) {
+        setStoredToken(null);
+        const intent = readGoogleIntent();
+        try {
+          const catalog = await loadCatalogFromFirestore();
+          if (!active) return;
+          setChapters(catalog.chapters);
+          setQuestions(catalog.questions);
+          setHasCloudCatalog(catalog.hasCloudChapters && catalog.hasCloudQuestions);
+
+          const profile = await loadOrCreateUserProfile(firebaseUser, catalog.questions);
+          if (!active) return;
+
+          if (intent === 'admin' && profile.role !== 'admin') {
+            writeGoogleIntent(null);
+            await signOut(auth).catch(() => {});
+            setUser(null);
+            return;
+          }
+
+          const effectiveRole = intent === 'student' ? 'student' : profile.role;
+          writeGoogleIntent(null);
+          setUser({
+            ...profile,
+            role: effectiveRole,
+            authProvider: 'firebase',
+          });
+          setView(effectiveRole === 'admin' ? 'admin' : 'chapters');
+        } catch (err) {
+          console.error('Failed to hydrate Firebase session:', err);
+          writeGoogleIntent(null);
+          if (active) setUser(null);
+        } finally {
+          if (active) setAuthChecked(true);
+        }
+        return;
+      }
+
+      // No Firebase user: check for an active Roll No./Admin credential session
+      try {
+        const res = await api.getBootstrap();
+        if (!active) return;
+        if (res.chapters?.length) setChapters(sortChapters(res.chapters));
         if (res.questions?.length) setQuestions(res.questions);
-        if (res.user) setUser(res.user);
-      })
-      .catch(() => {
-        // Keep defaults ready so user sees Sign In gate immediately
-      })
-      .finally(() => {
-        setAuthChecked(true);
-      });
+        if (res.user) {
+          setHasCloudCatalog(true);
+          setUser({ ...res.user, authProvider: 'credentials' });
+          setView(res.user.role === 'admin' ? 'admin' : 'chapters');
+        } else {
+          setUser(null);
+        }
+      } catch (err) {
+        console.error('Failed to restore credential session:', err);
+        if (active) setUser(null);
+      } finally {
+        if (active) setAuthChecked(true);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
+  const isAdmin = user?.role === 'admin';
   const activeQuestion = questions.find((q) => q.id === activeQuestionId) || null;
   const activeChapter = activeQuestion
     ? chapters.find((c) => c.id === activeQuestion.chapterId) || null
     : null;
 
   const handleNavigate = (next: AppView) => {
+    if (isAdmin && next !== 'chapters' && next !== 'admin') {
+      return;
+    }
     setView(next);
     if (next === 'chapters') {
       setActiveQuestionId(null);
@@ -124,6 +199,7 @@ export default function App() {
   };
 
   const handleOpenQuestion = (q: Question) => {
+    if (isAdmin) return;
     setActiveQuestionId(q.id);
     setSelectedChapterId(q.chapterId);
     setView('workspace');
@@ -131,6 +207,10 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    writeGoogleIntent(null);
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => {});
+    }
     await api.logout().catch(() => {});
     setStoredToken(null);
     setUser(null);
@@ -140,32 +220,68 @@ export default function App() {
     setView('chapters');
   };
 
-  const persistProgress = async (
-    questionId: string,
-    patch: { solved?: boolean; bookmark?: boolean; code?: string; flowchart?: FlowchartGraph }
-  ) => {
+  const persistProgress = async (patch: {
+    questionId?: string;
+    solved?: boolean;
+    bookmark?: boolean;
+    tutorialStepId?: string;
+    tutorialStepDone?: boolean;
+    code?: string;
+    flowchart?: FlowchartGraph;
+  }) => {
     if (!user) return;
-    // Optimistically reflect bookmark toggles immediately for snappy feedback
-    if (typeof patch.bookmark === 'boolean') {
+    // Optimistically reflect bookmark & tutorial step toggles immediately
+    if (patch.questionId && typeof patch.bookmark === 'boolean') {
       setUser((prev) => {
         if (!prev) return prev;
         const nextIds = patch.bookmark
-          ? prev.bookmarkedIds.includes(questionId)
+          ? prev.bookmarkedIds.includes(patch.questionId!)
             ? prev.bookmarkedIds
-            : [...prev.bookmarkedIds, questionId]
-          : prev.bookmarkedIds.filter((id) => id !== questionId);
+            : [...prev.bookmarkedIds, patch.questionId!]
+          : prev.bookmarkedIds.filter((id) => id !== patch.questionId);
         return { ...prev, bookmarkedIds: nextIds };
       });
     }
+    if (patch.tutorialStepId && typeof patch.tutorialStepDone === 'boolean') {
+      setUser((prev) => {
+        if (!prev) return prev;
+        const cur = prev.completedTutorialSteps || [];
+        const nextSteps = patch.tutorialStepDone
+          ? cur.includes(patch.tutorialStepId!)
+            ? cur
+            : [...cur, patch.tutorialStepId!]
+          : cur.filter((id) => id !== patch.tutorialStepId);
+        return { ...prev, completedTutorialSteps: nextSteps };
+      });
+    }
     try {
-      const res = await api.saveProgress({ questionId, ...patch });
-      setUser(res.user);
-    } catch {
-      // Non-blocking background save
+      if (user.authProvider === 'credentials') {
+        const res = await api.saveProgress(patch);
+        setUser({ ...res.user, authProvider: 'credentials' });
+      } else {
+        const updated = await saveProgressPatch(user, questions, patch);
+        setUser({ ...updated, authProvider: 'firebase' });
+      }
+    } catch (err) {
+      console.error('Background progress save failed:', err);
     }
   };
 
-  // Prevent flashing the sign-in screen before checking active session
+  const handleUpdateRollNo = async (rollNo: string) => {
+    if (!user) return;
+    try {
+      if (user.authProvider === 'credentials') {
+        const res = await api.saveProgress({ rollNo });
+        setUser({ ...res.user, authProvider: 'credentials' });
+      } else {
+        const cleaned = await saveUserRollNo(user.id, rollNo);
+        setUser((prev) => (prev ? { ...prev, rollNo: cleaned } : prev));
+      }
+    } catch (err) {
+      console.error('Failed to update roll number:', err);
+    }
+  };
+
   if (!authChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--ll-canvas)] text-[var(--ll-text)]">
@@ -176,15 +292,25 @@ export default function App() {
     );
   }
 
-  // Require sign-in before accessing any part of the app
   if (!user) {
     return (
       <AuthGate
         palette={palette}
         onChangePalette={setPalette}
-        onSuccess={(signedInUser) => {
-          setUser(signedInUser);
-          setView(signedInUser.role === 'admin' ? 'admin' : 'chapters');
+        onPrepareGoogleIntent={(intent) => writeGoogleIntent(intent)}
+        onCredentialSuccess={(credUser) => {
+          writeGoogleIntent(null);
+          const nextUser: AuthUser = { ...credUser, authProvider: 'credentials' };
+          setUser(nextUser);
+          setHasCloudCatalog(true);
+          setView(nextUser.role === 'admin' ? 'admin' : 'chapters');
+          void api
+            .getBootstrap()
+            .then((res) => {
+              if (res.chapters?.length) setChapters(res.chapters);
+              if (res.questions?.length) setQuestions(res.questions);
+            })
+            .catch(() => {});
         }}
       />
     );
@@ -200,19 +326,45 @@ export default function App() {
         onChangePalette={setPalette}
         onNavigate={handleNavigate}
         onOpenTutor={() => {
-          setTutorContext({
-            questionTitle: activeQuestion?.shortTitle,
-            questionPrompt: activeQuestion?.prompt,
-            presetMode: 'chat',
-          });
+          if (isAdmin) return;
+          if (view === 'workspace' && activeQuestion) {
+            setTutorContext({
+              questionTitle: activeQuestion.shortTitle,
+              questionPrompt: activeQuestion.prompt,
+              activeLens: workspaceCtxRef.current.activeLens,
+              userCode: workspaceCtxRef.current.userCode,
+              presetMode: 'chat',
+            });
+          } else if (view === 'codelab') {
+            setTutorContext({
+              questionTitle: 'C Code Lab Sandbox',
+              userCode: playgroundCode,
+              presetMode: 'chat',
+            });
+          } else if (view === 'chapters' && selectedChapterId) {
+            const ch = chapters.find((c) => c.id === selectedChapterId);
+            setTutorContext({
+              questionTitle: ch ? `Chapter ${ch.number}: ${ch.title}` : undefined,
+              questionPrompt: ch?.shortDescription,
+              presetMode: 'chat',
+            });
+          } else {
+            setTutorContext({ presetMode: 'chat' });
+          }
           setTutorOpen(true);
         }}
+        onUpdateRollNo={isAdmin ? undefined : (roll) => void handleUpdateRollNo(roll)}
         onLogout={() => void handleLogout()}
       />
 
       <div className="flex-1 min-w-0 flex flex-col min-h-screen">
         <main className="flex-1">
-          {view === 'chapters' && (
+          {/* Admin Chapters page shows per-chapter student progress analytics */}
+          {view === 'chapters' && isAdmin && (
+            <AdminChaptersProgress user={user} chapters={chapters} questions={questions} />
+          )}
+
+          {view === 'chapters' && !isAdmin && (
             <ChaptersView
               chapters={chapters}
               questions={questions}
@@ -223,44 +375,57 @@ export default function App() {
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               onOpenQuestion={handleOpenQuestion}
-              onToggleBookmark={(qid, nextVal) => void persistProgress(qid, { bookmark: nextVal })}
+              onToggleBookmark={(qid, nextVal) =>
+                void persistProgress({ questionId: qid, bookmark: nextVal })
+              }
+              onToggleTutorialStep={(stepId, done) =>
+                void persistProgress({ tutorialStepId: stepId, tutorialStepDone: done })
+              }
               onOpenBuilder={() => handleNavigate('builder')}
+              onOpenCodeLab={() => handleNavigate('codelab')}
+              onOpenBookmarks={() => handleNavigate('bookmarks')}
+              onOpenTutor={() => {
+                setTutorContext({ presetMode: 'chat' });
+                setTutorOpen(true);
+              }}
             />
           )}
 
-          {view === 'bookmarks' && (
+          {view === 'bookmarks' && !isAdmin && (
             <BookmarksView
               chapters={chapters}
               questions={questions}
               bookmarkedIds={user.bookmarkedIds}
               solvedIds={user.solvedIds}
-              onToggleBookmark={(qid, nextVal) => void persistProgress(qid, { bookmark: nextVal })}
+              onToggleBookmark={(qid, nextVal) =>
+                void persistProgress({ questionId: qid, bookmark: nextVal })
+              }
               onOpenQuestion={handleOpenQuestion}
               onBrowseChapters={() => handleNavigate('chapters')}
             />
           )}
 
-          {view === 'workspace' && activeQuestion && (
+          {view === 'workspace' && !isAdmin && activeQuestion && (
             <ProblemWorkspace
               question={activeQuestion}
               chapterTitle={activeChapter?.title || 'Chapter'}
-              includeFlowchart={chapterHasFlowchart(activeChapter)}
               isSolved={user.solvedIds.includes(activeQuestion.id)}
               isBookmarked={user.bookmarkedIds.includes(activeQuestion.id)}
               initialCode={user.savedCode[activeQuestion.id]}
-              initialFlowchart={user.savedFlowcharts[activeQuestion.id]}
               onBack={() => {
                 setActiveQuestionId(null);
                 setView('chapters');
               }}
               onToggleBookmark={() =>
-                void persistProgress(activeQuestion.id, {
+                void persistProgress({
+                  questionId: activeQuestion.id,
                   bookmark: !user.bookmarkedIds.includes(activeQuestion.id),
                 })
               }
-              onMarkSolved={() => void persistProgress(activeQuestion.id, { solved: true })}
-              onSaveCode={(c) => void persistProgress(activeQuestion.id, { code: c })}
-              onSaveFlowchart={(g) => void persistProgress(activeQuestion.id, { flowchart: g })}
+              onMarkSolved={() =>
+                void persistProgress({ questionId: activeQuestion.id, solved: true })
+              }
+              onSaveCode={(c) => void persistProgress({ questionId: activeQuestion.id, code: c })}
               onOpenTutor={(ctx) => {
                 setTutorContext({
                   questionTitle: activeQuestion.shortTitle,
@@ -271,28 +436,35 @@ export default function App() {
                 });
                 setTutorOpen(true);
               }}
+              onContextChange={handleWorkspaceContextChange}
             />
           )}
 
-          {view === 'builder' && (
-            <section className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-5">
-              <div>
-                <h1 className="font-display text-3xl font-bold text-slate-900">Flowchart Builder</h1>
-                <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-                  Drag or add blocks onto the blueprint canvas. Use diamond Decision blocks to wire explicit{' '}
-                  <strong>Yes</strong> and <strong>No</strong> branches. Click Delete Mode to remove blocks or connectors in two clicks.
-                </p>
-              </div>
-              <FlowchartCanvas
-                graph={sandboxGraph}
-                editable
-                onChange={setSandboxGraph}
-                onLoadReference={() => setSandboxGraph(DEFAULT_BUILDER_GRAPH)}
-              />
-            </section>
+          {view === 'builder' && !isAdmin && (
+            <FlowchartBuilderPage
+              chapters={chapters}
+              questions={questions}
+              savedFlowcharts={user.savedFlowcharts}
+              onSaveFlowchart={(targetId, g) =>
+                void persistProgress({ questionId: targetId, flowchart: g })
+              }
+              onAskTutor={(q) => {
+                setTutorContext(
+                  q
+                    ? {
+                        questionTitle: `Flowchart: ${q.shortTitle}`,
+                        questionPrompt: q.prompt,
+                        activeLens: 'algorithmic',
+                        presetMode: 'chat',
+                      }
+                    : { presetMode: 'chat' }
+                );
+                setTutorOpen(true);
+              }}
+            />
           )}
 
-          {view === 'codelab' && (
+          {view === 'codelab' && !isAdmin && (
             <section className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-5">
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
@@ -330,9 +502,11 @@ export default function App() {
               user={user}
               chapters={chapters}
               questions={questions}
+              hasCloudCatalog={hasCloudCatalog}
               onRequireAdminAuth={() => setView('chapters')}
               onChaptersChanged={setChapters}
               onQuestionsChanged={setQuestions}
+              onCatalogSynced={() => setHasCloudCatalog(true)}
             />
           )}
         </main>
@@ -352,59 +526,72 @@ export default function App() {
               <button onClick={() => handleNavigate('chapters')} className="hover:text-emerald-700 cursor-pointer">
                 Chapters
               </button>
-              <button onClick={() => handleNavigate('bookmarks')} className="hover:text-emerald-700 cursor-pointer">
-                Bookmarks
-              </button>
-              <button onClick={() => handleNavigate('builder')} className="hover:text-emerald-700 cursor-pointer">
-                Flowchart Builder
-              </button>
-              <button onClick={() => handleNavigate('codelab')} className="hover:text-emerald-700 cursor-pointer">
-                Code Lab
-              </button>
+              {isAdmin ? (
+                <button onClick={() => handleNavigate('admin')} className="hover:text-emerald-700 cursor-pointer">
+                  Admin Console
+                </button>
+              ) : (
+                <>
+                  <button onClick={() => handleNavigate('bookmarks')} className="hover:text-emerald-700 cursor-pointer">
+                    Bookmarks
+                  </button>
+                  <button onClick={() => handleNavigate('builder')} className="hover:text-emerald-700 cursor-pointer">
+                    Flowchart Builder
+                  </button>
+                  <button onClick={() => handleNavigate('codelab')} className="hover:text-emerald-700 cursor-pointer">
+                    Code Lab
+                  </button>
+                </>
+              )}
             </div>
             <span>© {new Date().getFullYear()} {APP_CONFIG.name}</span>
           </div>
         </footer>
       </div>
 
-      {/* Compact corner quick-access dock (Flowchart Builder + AI Tutor) */}
-      {!tutorOpen && (
-        <div className="fixed bottom-4 right-4 z-40 flex items-center gap-2">
-          {view !== 'builder' && view !== 'workspace' && (
-            <button
-              onClick={() => handleNavigate('builder')}
-              aria-label="Open Flowchart Builder"
-              className="inline-flex items-center gap-1.5 h-10 px-3.5 text-xs font-semibold text-emerald-900 bg-white border border-emerald-300 rounded-full shadow-lg hover:bg-emerald-50 transition-colors cursor-pointer"
-            >
-              <GitBranch className="w-3.5 h-3.5 text-emerald-700" />
-              Flowchart
-            </button>
-          )}
-          {view !== 'workspace' && (
-            <button
-              onClick={() => {
+      {/* Bottom-right corner quick-access: AI Tutor ONLY (and hidden for Admin accounts) */}
+      {!isAdmin && !tutorOpen && view !== 'workspace' && (
+        <div className="fixed bottom-4 right-4 z-40">
+          <button
+            onClick={() => {
+              if (view === 'codelab') {
+                setTutorContext({
+                  questionTitle: 'C Code Lab Sandbox',
+                  userCode: playgroundCode,
+                  presetMode: 'chat',
+                });
+              } else if (view === 'chapters' && selectedChapterId) {
+                const ch = chapters.find((c) => c.id === selectedChapterId);
+                setTutorContext({
+                  questionTitle: ch ? `Chapter ${ch.number}: ${ch.title}` : undefined,
+                  questionPrompt: ch?.shortDescription,
+                  presetMode: 'chat',
+                });
+              } else {
                 setTutorContext({ presetMode: 'chat' });
-                setTutorOpen(true);
-              }}
-              aria-label="Open AI Tutor"
-              className="inline-flex items-center gap-1.5 h-10 px-4 text-xs font-semibold text-white bg-slate-900 rounded-full shadow-lg hover:bg-emerald-800 transition-colors cursor-pointer"
-            >
-              <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
-              AI Tutor
-            </button>
-          )}
+              }
+              setTutorOpen(true);
+            }}
+            aria-label="Open AI Tutor"
+            className="inline-flex items-center gap-1.5 h-10 px-4 text-xs font-semibold text-white bg-slate-900 rounded-full shadow-lg hover:bg-emerald-800 transition-colors cursor-pointer"
+          >
+            <Lightbulb className="w-3.5 h-3.5 text-amber-300" />
+            AI Tutor
+          </button>
         </div>
       )}
 
-      <AiTutorDrawer
-        open={tutorOpen}
-        onClose={() => setTutorOpen(false)}
-        questionTitle={tutorContext.questionTitle}
-        questionPrompt={tutorContext.questionPrompt}
-        activeLens={tutorContext.activeLens}
-        userCode={tutorContext.userCode}
-        initialPreset={tutorContext.presetMode}
-      />
+      {!isAdmin && (
+        <AiTutorDrawer
+          open={tutorOpen}
+          onClose={() => setTutorOpen(false)}
+          questionTitle={tutorContext.questionTitle}
+          questionPrompt={tutorContext.questionPrompt}
+          activeLens={tutorContext.activeLens}
+          userCode={tutorContext.userCode}
+          initialPreset={tutorContext.presetMode}
+        />
+      )}
     </div>
   );
 }

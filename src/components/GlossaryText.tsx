@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CATEGORY_META,
   CONCEPT_MAP,
@@ -28,7 +29,7 @@ export function ConceptTooltipCard({ tooltip }: ConceptTooltipPortalProps) {
       ? Math.max(12, Math.min(window.innerWidth - 292, x - 140))
       : x;
 
-  return (
+  const card = (
     <div
       role="tooltip"
       className="fixed z-[100] pointer-events-none w-[280px] rounded-xl border border-slate-200 bg-white shadow-xl p-3 text-left transition-opacity duration-100"
@@ -70,6 +71,8 @@ export function ConceptTooltipCard({ tooltip }: ConceptTooltipPortalProps) {
       )}
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(card, document.body) : null;
 }
 
 interface GlossaryTextProps {

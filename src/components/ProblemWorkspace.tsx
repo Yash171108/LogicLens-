@@ -4,71 +4,52 @@ import {
   Bookmark,
   CheckCircle2,
   Code2,
-  GitBranch,
   HelpCircle,
   Lightbulb,
   MessageSquare,
   Play,
 } from 'lucide-react';
 import type { WalkthroughLens } from '../lib/walkthroughEngine';
-import type { FlowchartGraph, Question } from '../types';
+import type { Question } from '../types';
 import { CodeTraceVisualizer } from './CodeTraceVisualizer';
-import { FlowchartCanvas } from './FlowchartCanvas';
 import { GlossaryText } from './GlossaryText';
 import { VisualLogicWalkthrough } from './VisualLogicWalkthrough';
 
-type WorkspaceTab = 'walkthrough' | 'build' | 'code';
+type WorkspaceTab = 'walkthrough' | 'code';
 
 interface ProblemWorkspaceProps {
   question: Question;
   chapterTitle: string;
-  includeFlowchart: boolean;
   isSolved: boolean;
   isBookmarked: boolean;
   initialCode?: string;
-  initialFlowchart?: FlowchartGraph;
   onBack: () => void;
   onToggleBookmark: () => void;
   onMarkSolved: () => void;
   onSaveCode: (code: string) => void;
-  onSaveFlowchart: (graph: FlowchartGraph) => void;
   onOpenTutor: (context: { activeLens: string; userCode: string; presetMode?: 'eli10' | 'chat' }) => void;
+  onContextChange?: (context: { activeLens: string; userCode: string }) => void;
 }
 
 export function ProblemWorkspace({
   question,
   chapterTitle,
-  includeFlowchart,
   isSolved,
   isBookmarked,
   initialCode,
-  initialFlowchart,
   onBack,
   onToggleBookmark,
   onMarkSolved,
   onSaveCode,
-  onSaveFlowchart,
   onOpenTutor,
+  onContextChange,
 }: ProblemWorkspaceProps) {
   const [tab, setTab] = useState<WorkspaceTab>('walkthrough');
   const [lens, setLens] = useState<WalkthroughLens>('number');
   const [showHints, setShowHints] = useState(false);
 
-  // User editable C code starts BLANK (no spoon-feeding!) unless student saved their own draft
+  // User editable C code starts blank unless the student saved their own draft
   const [code, setCode] = useState(initialCode ?? '');
-  const [builderGraph, setBuilderGraph] = useState<FlowchartGraph>(
-    initialFlowchart ?? {
-      nodes: [
-        { id: 'u1', shape: 'start', label: 'Start', x: 240, y: 40 },
-        { id: 'u2', shape: 'io', label: 'Read input', x: 240, y: 148 },
-        { id: 'u3', shape: 'decision', label: 'Condition ?', x: 240, y: 256 },
-      ],
-      edges: [
-        { id: 'ue1', from: 'u1', to: 'u2', branch: 'default' },
-        { id: 'ue2', from: 'u2', to: 'u3', branch: 'default' },
-      ],
-    }
-  );
 
   const [inputValues, setInputValues] = useState<Record<string, string>>(() => {
     const out: Record<string, string> = {};
@@ -78,7 +59,7 @@ export function ProblemWorkspace({
     return out;
   });
 
-  // Reset cleanly when switching question
+  // Reset editor only when switching problems (never clobber in-progress typing after async draft save)
   useEffect(() => {
     setCode(initialCode ?? '');
     const out: Record<string, string> = {};
@@ -87,10 +68,13 @@ export function ProblemWorkspace({
     });
     setInputValues(out);
     setShowHints(false);
-    if (!includeFlowchart) {
-      setTab((prev) => (prev === 'build' ? 'walkthrough' : prev));
-    }
-  }, [question.id, initialCode, question.sampleInputs, includeFlowchart]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [question.id]);
+
+  // Share live lens & code with App so sidebar/floating AI Tutor always has fresh context
+  useEffect(() => {
+    onContextChange?.({ activeLens: lens, userCode: code });
+  }, [lens, code, onContextChange]);
 
   return (
     <section className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8">
@@ -155,8 +139,6 @@ export function ProblemWorkspace({
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono tabular-nums">{question.points} pts</span>
-          <span aria-hidden="true">·</span>
-          <span>{includeFlowchart ? 'Algorithm + Flowchart' : 'Algorithm & C Logic'}</span>
           {isSolved && (
             <>
               <span aria-hidden="true">·</span>
@@ -175,7 +157,7 @@ export function ProblemWorkspace({
         </p>
       </div>
 
-      {/* Workspace Mode Tabs (Flowchart Builder tab only shown for Ch 1–3 or lessons with includeFlowchart enabled) */}
+      {/* Workspace Mode Tabs: Visual Walkthrough and Code & Trace only */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
           <button
@@ -189,23 +171,13 @@ export function ProblemWorkspace({
           </button>
 
           <button
-            onClick={() => setTab('build')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-              tab === 'build' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <GitBranch className="w-3.5 h-3.5" />
-            2. Build Flowchart
-          </button>
-
-          <button
             onClick={() => setTab('code')}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               tab === 'code' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <Code2 className="w-3.5 h-3.5" />
-            3. Code & Trace
+            2. Code &amp; Trace
           </button>
         </div>
 
@@ -230,7 +202,7 @@ export function ProblemWorkspace({
         </div>
       )}
 
-      {/* ── TAB 1: Single Animation — Visual Logic Walkthrough (Number / Story / Science) ── */}
+      {/* ── TAB 1: Visual Logic Walkthrough (Number / Story / Science) ── */}
       {tab === 'walkthrough' && (
         <div className="space-y-4">
           {question.sampleInputs.length > 0 && (
@@ -272,20 +244,9 @@ export function ProblemWorkspace({
             }
           />
 
-          {/* Compact Algorithm steps summary for chapters without Flowchart Builder */}
-          {!includeFlowchart && question.lenses.algorithmic && (
+          {question.lenses.algorithmic && (
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-slate-700">Algorithm Blueprint</p>
-                <button
-                  type="button"
-                  onClick={() => setTab('build')}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
-                >
-                  <GitBranch className="w-3.5 h-3.5" />
-                  Open Flowchart Builder
-                </button>
-              </div>
+              <p className="text-xs font-semibold text-slate-700">Algorithm Blueprint</p>
               <pre className="text-xs sm:text-sm font-mono text-slate-800 whitespace-pre-wrap leading-relaxed bg-slate-50 rounded-lg border border-slate-200 p-4">
                 <GlossaryText text={question.lenses.algorithmic} />
               </pre>
@@ -294,23 +255,7 @@ export function ProblemWorkspace({
         </div>
       )}
 
-      {/* ── TAB 2: Flowchart Builder (accessible from any problem!) ── */}
-      {tab === 'build' && (
-        <FlowchartCanvas
-          graph={builderGraph}
-          editable
-          onChange={(next) => {
-            setBuilderGraph(next);
-            onSaveFlowchart(next);
-          }}
-          onLoadReference={() => {
-            setBuilderGraph(JSON.parse(JSON.stringify(question.flowchart)));
-            onSaveFlowchart(question.flowchart);
-          }}
-        />
-      )}
-
-      {/* ── Code & Trace Tab (Clean space to write C code + visible sample test cases + custom input + step-by-step memory visualizer) ── */}
+      {/* ── TAB 2: Code & Trace ── */}
       {tab === 'code' && (
         <CodeTraceVisualizer
           code={code}

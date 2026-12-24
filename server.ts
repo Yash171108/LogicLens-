@@ -6,8 +6,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { CHAPTERS, FLOWCHART_DEFAULT_IDS } from './src/data/chapters.ts';
-import { SEED_QUESTIONS } from './src/data/questions.ts';
 import { GETTING_STARTED_QUESTIONS } from './src/data/questionsGettingStarted.ts';
+import { SEED_QUESTIONS } from './src/data/questions.ts';
+import { normalizeChapters, placeChapterAtNumber } from './src/lib/chapterOrder.ts';
 import type { AuthUser, Chapter, FlowchartGraph, Question } from './src/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -17,6 +18,24 @@ const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.resolve(__dirname, 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+const FIREBASE_PROJECT_ID = 'gen-lang-client-0786961639';
+const BOOTSTRAP_ADMIN_EMAIL = '26l274@psgitech.ac.in';
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+const DEFAULT_CLOUDFLARE_WORKER_URL = 'https://logiclens-ai.26l274.workers.dev/';
+const CLOUDFLARE_AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+const WORKER_TIMEOUT_MS = 25000;
+
+function getCloudflareWorkerUrl(): string {
+  const configured = (process.env.CLOUDFLARE_AI_WORKER_URL || DEFAULT_CLOUDFLARE_WORKER_URL).trim();
+  const parsed = new URL(configured);
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Cloudflare Worker URL must use https://');
+  }
+  return parsed.toString();
+}
 
 let aiClient: GoogleGenAI | null = null;
 let aiClientKey: string | undefined;
@@ -39,6 +58,16 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
     return {
       status: 400,
       message: 'Your Gemini API key appears invalid. Please check GEMINI_API_KEY in Settings > Secrets.',
+    };
+  }
+  if (
+    upper.includes('FREE TIER IS NOT AVAILABLE') ||
+    upper.includes('PROJECT-UNAVAILABLE')
+  ) {
+    return {
+      status: 403,
+      message:
+        'The Gemini API free tier is not available for this project. Enable billing at https://aistudio.google.com/billing or attach a different GEMINI_API_KEY in Settings > Secrets.',
     };
   }
   if (upper.includes('PERMISSION_DENIED') || upper.includes('403')) {
@@ -65,6 +94,7 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   };
 }
 
+// ── Local Credential Store (Roll Number + Password & Admin Email + Password) ──
 interface StoredAccount {
   id: string;
   role: 'student' | 'admin';
@@ -75,6 +105,7 @@ interface StoredAccount {
   passwordHash: string;
   solvedIds: string[];
   bookmarkedIds: string[];
+  completedTutorialSteps: string[];
   savedCode: Record<string, string>;
   savedFlowcharts: Record<string, FlowchartGraph>;
   lastActive: string;
@@ -113,6 +144,7 @@ function createInitialStore(): StoreShape {
         passwordHash: hashPassword('student123', sSalt),
         solvedIds: ['sm-1', 'sm-3', 'cd-1'],
         bookmarkedIds: ['lp-12'],
+        completedTutorialSteps: ['walkthrough', 'flowchart', 'codelab'],
         savedCode: {},
         savedFlowcharts: {},
         lastActive: new Date().toISOString(),
@@ -126,6 +158,7 @@ function createInitialStore(): StoreShape {
         passwordHash: hashPassword('student123', s2Salt),
         solvedIds: ['sm-1', 'sm-2', 'sm-3', 'sm-4', 'cd-7', 'lp-5'],
         bookmarkedIds: ['lp-12', 'lp-13'],
+        completedTutorialSteps: ['walkthrough', 'flowchart', 'codelab', 'bookmarks', 'tutor'],
         savedCode: {},
         savedFlowcharts: {},
         lastActive: new Date().toISOString(),
@@ -139,12 +172,16 @@ function createInitialStore(): StoreShape {
         passwordHash: hashPassword('admin123', aSalt),
         solvedIds: [],
         bookmarkedIds: [],
+        completedTutorialSteps: [],
         savedCode: {},
         savedFlowcharts: {},
         lastActive: new Date().toISOString(),
       },
     ],
-    chapters: CHAPTERS.map((c) => ({ ...c, includeFlowchart: c.includeFlowchart ?? FLOWCHART_DEFAULT_IDS.has(c.id) })),
+    chapters: CHAPTERS.map((c) => ({
+      ...c,
+      includeFlowchart: c.includeFlowchart ?? FLOWCHART_DEFAULT_IDS.has(c.id),
+    })),
     questions: SEED_QUESTIONS,
   };
 }
@@ -162,9 +199,10 @@ function loadStore(): StoreShape {
     if (!Array.isArray(parsed.accounts) || !Array.isArray(parsed.questions)) {
       throw new Error('Malformed store');
     }
-    const accounts = parsed.accounts.map((a) => ({
+    const accounts: StoredAccount[] = parsed.accounts.map((a) => ({
       ...a,
       bookmarkedIds: Array.isArray(a.bookmarkedIds) ? a.bookmarkedIds : [],
+      completedTutorialSteps: Array.isArray(a.completedTutorialSteps) ? a.completedTutorialSteps : [],
     }));
     let chapters: Chapter[] =
       Array.isArray(parsed.chapters) && parsed.chapters.length > 0
@@ -177,14 +215,10 @@ function loadStore(): StoreShape {
           }))
         : CHAPTERS.map((c) => ({ ...c }));
 
-    // Ensure Getting Started is always present as Chapter 1 when migrating older stores
     let questions = parsed.questions;
     if (!chapters.some((c) => c.id === 'getting-started')) {
       const gsChapter = CHAPTERS.find((c) => c.id === 'getting-started')!;
-      chapters = [
-        { ...gsChapter },
-        ...chapters.map((c, idx) => ({ ...c, number: idx + 2 })),
-      ];
+      chapters = [{ ...gsChapter }, ...chapters.map((c, idx) => ({ ...c, number: idx + 2 }))];
     }
     const existingIds = new Set(questions.map((q) => q.id));
     const missingGs = GETTING_STARTED_QUESTIONS.filter((q) => !existingIds.has(q.id));
@@ -192,7 +226,8 @@ function loadStore(): StoreShape {
       questions = [...missingGs, ...questions];
     }
 
-    return { accounts, chapters, questions };
+    const normalizedChapters = normalizeChapters(chapters).chapters;
+    return { accounts, chapters: normalizedChapters, questions };
   } catch {
     const initial = createInitialStore();
     fs.writeFileSync(STORE_PATH, JSON.stringify(initial, null, 2), 'utf-8');
@@ -216,11 +251,13 @@ function toPublicUser(acc: StoredAccount): AuthUser {
   return {
     id: acc.id,
     role: acc.role,
+    authProvider: 'credentials',
     name: acc.name,
     rollNo: acc.rollNo,
     email: acc.email,
     solvedIds: acc.solvedIds,
     bookmarkedIds: Array.isArray(acc.bookmarkedIds) ? acc.bookmarkedIds : [],
+    completedTutorialSteps: Array.isArray(acc.completedTutorialSteps) ? acc.completedTutorialSteps : [],
     savedCode: acc.savedCode,
     savedFlowcharts: acc.savedFlowcharts,
     totalPoints: computePoints(acc.solvedIds),
@@ -270,7 +307,75 @@ function getAuthenticatedAccount(req: Request): StoredAccount | null {
   return store.accounts.find((a) => a.id === claims.sub) || null;
 }
 
-function requireAuth(req: Request, res: Response, next: NextFunction) {
+// ── Firebase ID Token Verification ──
+interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+}
+
+let cachedCerts: { keys: Record<string, string>; expiresAt: number } | null = null;
+
+async function fetchGoogleCerts(): Promise<Record<string, string>> {
+  if (cachedCerts && Date.now() < cachedCerts.expiresAt) {
+    return cachedCerts.keys;
+  }
+  const res = await fetch(GOOGLE_CERTS_URL);
+  if (!res.ok) throw new Error('Failed to fetch Firebase signing certificates.');
+  const keys = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+  const ttlMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600 * 1000;
+  cachedCerts = { keys, expiresAt: Date.now() + ttlMs };
+  return keys;
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<VerifiedFirebaseUser | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+
+  try {
+    const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf-8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    if (header.alg !== 'RS256' || !header.kid) return null;
+
+    const certs = await fetchGoogleCerts();
+    const certPem = certs[header.kid];
+    if (!certPem) return null;
+
+    const signedData = Buffer.from(`${headerB64}.${payloadB64}`, 'utf-8');
+    const signature = Buffer.from(sigB64, 'base64url');
+    const ok = crypto.verify('RSA-SHA256', signedData, certPem, signature);
+    if (!ok) return null;
+
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
+      iss?: string;
+      aud?: string;
+      sub?: string;
+      exp?: number;
+      email?: string;
+      email_verified?: boolean;
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+    if (!payload.sub || typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+
+    return {
+      uid: payload.sub,
+      email: String(payload.email || ''),
+      emailVerified: Boolean(payload.email_verified),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function requireCredentialAuth(req: Request, res: Response, next: NextFunction) {
   const account = getAuthenticatedAccount(req);
   if (!account) {
     res.status(401).json({ error: 'Please sign in to continue.' });
@@ -280,7 +385,7 @@ function requireAuth(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-function requireAdmin(req: Request, res: Response, next: NextFunction) {
+function requireCredentialAdmin(req: Request, res: Response, next: NextFunction) {
   const account = getAuthenticatedAccount(req);
   if (!account || account.role !== 'admin') {
     res.status(403).json({ error: 'Admin access required.' });
@@ -290,11 +395,64 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
+async function requireAnyAuth(req: Request, res: Response, next: NextFunction) {
+  const account = getAuthenticatedAccount(req);
+  if (account) {
+    (req as Request & { account?: StoredAccount }).account = account;
+    next();
+    return;
+  }
+  const token = extractToken(req);
+  if (token) {
+    const firebaseUser = await verifyFirebaseIdToken(token);
+    if (firebaseUser) {
+      (req as Request & { firebaseUser?: VerifiedFirebaseUser }).firebaseUser = firebaseUser;
+      next();
+      return;
+    }
+  }
+  res.status(401).json({ error: 'Please sign in to continue.' });
+}
+
+async function requireAnyAdmin(req: Request, res: Response, next: NextFunction) {
+  const account = getAuthenticatedAccount(req);
+  if (account && account.role === 'admin') {
+    (req as Request & { account?: StoredAccount }).account = account;
+    next();
+    return;
+  }
+  const token = extractToken(req);
+  if (token) {
+    const firebaseUser = await verifyFirebaseIdToken(token);
+    if (
+      firebaseUser &&
+      firebaseUser.emailVerified &&
+      firebaseUser.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+    ) {
+      (req as Request & { firebaseUser?: VerifiedFirebaseUser }).firebaseUser = firebaseUser;
+      next();
+      return;
+    }
+  }
+  res.status(403).json({ error: 'Admin access required.' });
+}
+
 const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '14mb' }));
 
-// Bootstrap catalog + optional active user
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    database: 'firebase-firestore+credentials',
+    aiProvider: 'cloudflare-workers-ai',
+    aiModel: CLOUDFLARE_AI_MODEL,
+    aiConfigured: true,
+    pdfAiConfigured: Boolean(process.env.GEMINI_API_KEY),
+  });
+});
+
+// Bootstrap catalog + optional credential user
 app.get('/api/bootstrap', (req, res) => {
   const account = getAuthenticatedAccount(req);
   res.json({
@@ -323,7 +481,9 @@ app.post('/api/auth/login', (req, res) => {
   });
 
   if (!account || !verifyPassword(password, account.salt, account.passwordHash)) {
-    res.status(401).json({ error: mode === 'student' ? 'Invalid roll number or password.' : 'Invalid admin credentials.' });
+    res.status(401).json({
+      error: mode === 'student' ? 'Invalid roll number or password.' : 'Invalid admin credentials.',
+    });
     return;
   }
 
@@ -340,14 +500,16 @@ app.post('/api/auth/login', (req, res) => {
   res.json({ token, user: toPublicUser(account) });
 });
 
-// Register new student account
+// Register new student account (Roll Number + Password)
 app.post('/api/auth/register', (req, res) => {
   const name = String(req.body?.name || '').trim();
   const rollNo = String(req.body?.rollNo || '').trim().toUpperCase();
   const password = String(req.body?.password || '');
 
   if (name.length < 2 || rollNo.length < 3 || password.length < 4) {
-    res.status(400).json({ error: 'Enter a valid name, roll number (min 3 chars), and password (min 4 chars).' });
+    res.status(400).json({
+      error: 'Enter a valid name, roll number (min 3 chars), and password (min 4 chars).',
+    });
     return;
   }
 
@@ -369,6 +531,7 @@ app.post('/api/auth/register', (req, res) => {
     passwordHash: hashPassword(password, salt),
     solvedIds: [],
     bookmarkedIds: [],
+    completedTutorialSteps: [],
     savedCode: {},
     savedFlowcharts: {},
     lastActive: new Date().toISOString(),
@@ -386,24 +549,24 @@ app.post('/api/auth/register', (req, res) => {
   res.status(201).json({ token, user: toPublicUser(account) });
 });
 
-app.post('/api/auth/logout', (_req, res) => {
-  res.clearCookie('ll_session', { sameSite: 'none', secure: true });
+app.post('/api/auth/logout', (req, res) => {
+  res.clearCookie('ll_session', {
+    httpOnly: true,
+    sameSite: 'none',
+    secure: req.secure || req.headers['x-forwarded-proto'] === 'https',
+  });
   res.json({ ok: true });
 });
 
-// Save student progress (solved state, draft code, flowchart)
-app.post('/api/progress', requireAuth, (req, res) => {
+// Save student progress for credential-based sessions
+app.post('/api/progress', requireCredentialAuth, (req, res) => {
   const account = (req as Request & { account: StoredAccount }).account;
-  const questionId = String(req.body?.questionId || '');
-  if (!questionId) {
-    res.status(400).json({ error: 'Missing questionId.' });
-    return;
-  }
+  const questionId = typeof req.body?.questionId === 'string' ? req.body.questionId : '';
 
-  if (req.body?.solved && !account.solvedIds.includes(questionId)) {
+  if (questionId && req.body?.solved && !account.solvedIds.includes(questionId)) {
     account.solvedIds.push(questionId);
   }
-  if (typeof req.body?.bookmark === 'boolean') {
+  if (questionId && typeof req.body?.bookmark === 'boolean') {
     if (!Array.isArray(account.bookmarkedIds)) account.bookmarkedIds = [];
     if (req.body.bookmark) {
       if (!account.bookmarkedIds.includes(questionId)) account.bookmarkedIds.push(questionId);
@@ -411,10 +574,27 @@ app.post('/api/progress', requireAuth, (req, res) => {
       account.bookmarkedIds = account.bookmarkedIds.filter((id) => id !== questionId);
     }
   }
-  if (typeof req.body?.code === 'string') {
+  if (typeof req.body?.tutorialStepId === 'string' && typeof req.body?.tutorialStepDone === 'boolean') {
+    if (!Array.isArray(account.completedTutorialSteps)) account.completedTutorialSteps = [];
+    const stepId = req.body.tutorialStepId;
+    if (req.body.tutorialStepDone) {
+      if (!account.completedTutorialSteps.includes(stepId)) account.completedTutorialSteps.push(stepId);
+    } else {
+      account.completedTutorialSteps = account.completedTutorialSteps.filter((id) => id !== stepId);
+    }
+  }
+  if (typeof req.body?.rollNo === 'string' && req.body.rollNo.trim()) {
+    account.rollNo = req.body.rollNo.trim().toUpperCase().slice(0, 32);
+  }
+  if (questionId && typeof req.body?.code === 'string') {
     account.savedCode[questionId] = req.body.code.slice(0, 20000);
   }
-  if (req.body?.flowchart && Array.isArray(req.body.flowchart.nodes) && Array.isArray(req.body.flowchart.edges)) {
+  if (
+    questionId &&
+    req.body?.flowchart &&
+    Array.isArray(req.body.flowchart.nodes) &&
+    Array.isArray(req.body.flowchart.edges)
+  ) {
     account.savedFlowcharts[questionId] = req.body.flowchart;
   }
   account.lastActive = new Date().toISOString();
@@ -423,40 +603,42 @@ app.post('/api/progress', requireAuth, (req, res) => {
   res.json({ user: toPublicUser(account) });
 });
 
-// Admin: Create lesson / chapter
-app.post('/api/admin/chapters', requireAdmin, (req, res) => {
+// Admin: Create / Update / Delete Chapters (credential admin sessions)
+app.post('/api/admin/chapters', requireCredentialAdmin, (req, res) => {
   const body = req.body || {};
   const title = String(body.title || '').trim();
   const shortDescription = String(body.shortDescription || '').trim();
   const estimatedTime = String(body.estimatedTime || '45 min').trim() || '45 min';
   const includeFlowchart = Boolean(body.includeFlowchart);
-  const rawTopics = Array.isArray(body.topics)
-    ? body.topics.map(String)
-    : String(body.topics || '')
-        .split(',')
-        .map((t) => t.trim());
-  const topics = rawTopics.filter(Boolean).slice(0, 8);
+  const topics = (
+    Array.isArray(body.topics)
+      ? body.topics.map(String)
+      : String(body.topics || '')
+          .split(',')
+          .map((t) => t.trim())
+  )
+    .filter(Boolean)
+    .slice(0, 8);
 
   if (title.length < 2) {
     res.status(400).json({ error: 'Lesson title must be at least 2 characters.' });
     return;
   }
-
-  const baseSlug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 32) || 'lesson';
+  const baseSlug =
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32) || 'lesson';
   let id = baseSlug;
   let suffix = 2;
-  while (store.chapters.some((c) => c.id === id)) {
-    id = `${baseSlug}-${suffix++}`;
-  }
-
-  const maxNumber = store.chapters.reduce((m, c) => Math.max(m, c.number), 0);
-  const chapter: Chapter = {
+  while (store.chapters.some((c) => c.id === id)) id = `${baseSlug}-${suffix++}`;
+  const maxPos = store.chapters.length + 1;
+  const requestedNum =
+    body.number !== undefined && body.number !== '' ? Number(body.number) : maxPos;
+  const draft: Chapter = {
     id,
-    number: maxNumber + 1,
+    number: maxPos,
     title,
     shortDescription: shortDescription || `Practice problems and walkthroughs for ${title}.`,
     topics: topics.length > 0 ? topics : [title],
@@ -464,14 +646,13 @@ app.post('/api/admin/chapters', requireAdmin, (req, res) => {
     includeFlowchart,
     isCustom: true,
   };
-
-  store.chapters.push(chapter);
+  const { chapter, chapters } = placeChapterAtNumber(store.chapters, draft, requestedNum);
+  store.chapters = chapters;
   persistStore();
-  res.status(201).json({ chapter });
+  res.status(201).json({ chapter, chapters: store.chapters });
 });
 
-// Admin: Edit lesson / chapter
-app.put('/api/admin/chapters/:id', requireAdmin, (req, res) => {
+app.put('/api/admin/chapters/:id', requireCredentialAdmin, (req, res) => {
   const idx = store.chapters.findIndex((c) => c.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: 'Lesson not found.' });
@@ -493,26 +674,30 @@ app.put('/api/admin/chapters/:id', requireAdmin, (req, res) => {
           .split(',')
           .map((t) => t.trim())
           .filter(Boolean);
-
   const updated: Chapter = {
     ...existing,
     title: nextTitle,
     shortDescription:
-      body.shortDescription !== undefined ? String(body.shortDescription).trim() : existing.shortDescription,
+      body.shortDescription !== undefined
+        ? String(body.shortDescription).trim()
+        : existing.shortDescription,
     estimatedTime:
-      body.estimatedTime !== undefined ? String(body.estimatedTime).trim() || existing.estimatedTime : existing.estimatedTime,
+      body.estimatedTime !== undefined
+        ? String(body.estimatedTime).trim() || existing.estimatedTime
+        : existing.estimatedTime,
     topics: rawTopics.length > 0 ? rawTopics.slice(0, 8) : existing.topics,
     includeFlowchart:
       typeof body.includeFlowchart === 'boolean' ? body.includeFlowchart : existing.includeFlowchart,
   };
-
-  store.chapters[idx] = updated;
+  const requestedNum =
+    body.number !== undefined && body.number !== '' ? Number(body.number) : existing.number;
+  const { chapter: saved, chapters } = placeChapterAtNumber(store.chapters, updated, requestedNum);
+  store.chapters = chapters;
   persistStore();
-  res.json({ chapter: updated });
+  res.json({ chapter: saved, chapters: store.chapters });
 });
 
-// Admin: Delete lesson / chapter
-app.delete('/api/admin/chapters/:id', requireAdmin, (req, res) => {
+app.delete('/api/admin/chapters/:id', requireCredentialAdmin, (req, res) => {
   const idx = store.chapters.findIndex((c) => c.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: 'Lesson not found.' });
@@ -521,17 +706,20 @@ app.delete('/api/admin/chapters/:id', requireAdmin, (req, res) => {
   const assignedCount = store.questions.filter((q) => q.chapterId === req.params.id).length;
   if (assignedCount > 0) {
     res.status(400).json({
-      error: `Cannot delete this lesson while it contains ${assignedCount} question${assignedCount === 1 ? '' : 's'}. Move or delete them first.`,
+      error: `Cannot delete this lesson while it contains ${assignedCount} question${
+        assignedCount === 1 ? '' : 's'
+      }. Move or delete them first.`,
     });
     return;
   }
   store.chapters.splice(idx, 1);
+  store.chapters = normalizeChapters(store.chapters).chapters;
   persistStore();
-  res.json({ ok: true });
+  res.json({ ok: true, chapters: store.chapters });
 });
 
-// Admin: Create question
-app.post('/api/admin/questions', requireAdmin, (req, res) => {
+// Admin: Create / Update / Delete Questions
+app.post('/api/admin/questions', requireCredentialAdmin, (req, res) => {
   const body = req.body || {};
   const shortTitle = String(body.shortTitle || '').trim();
   const prompt = String(body.prompt || '').trim();
@@ -551,11 +739,13 @@ app.post('/api/admin/questions', requireAdmin, (req, res) => {
     difficulty: ['Easy', 'Medium', 'Hard'].includes(body.difficulty) ? body.difficulty : 'Easy',
     points: Number(body.points) > 0 ? Number(body.points) : 15,
     summary: String(body.summary || prompt.slice(0, 120)),
-    hints: Array.isArray(body.hints) ? body.hints.map(String) : ['Break the problem into input, process, and output.'],
+    hints: Array.isArray(body.hints)
+      ? body.hints.map(String)
+      : ['Break the problem into input, process, and output.'],
     lenses: {
       intuitive: String(body.lenses?.intuitive || 'Think through what goes in and what comes out.'),
       algorithmic: String(body.lenses?.algorithmic || '1. Read input\n2. Compute result\n3. Print output'),
-      codeMemory: String(body.lenses?.codeMemory || 'Store inputs in clearly named variables before transforming them.'),
+      codeMemory: String(body.lenses?.codeMemory || 'Store inputs in clearly named variables.'),
     },
     sampleInputs: Array.isArray(body.sampleInputs) ? body.sampleInputs : [],
     sampleOutput: String(body.sampleOutput || ''),
@@ -584,16 +774,13 @@ app.post('/api/admin/questions', requireAdmin, (req, res) => {
     isCustom: true,
     source: body.source ? String(body.source) : 'Admin',
   };
-
   store.questions.push(newQ);
   persistStore();
   res.status(201).json({ question: newQ });
 });
 
-// Admin: Edit question
-app.put('/api/admin/questions/:id', requireAdmin, (req, res) => {
-  const id = req.params.id;
-  const idx = store.questions.findIndex((q) => q.id === id);
+app.put('/api/admin/questions/:id', requireCredentialAdmin, (req, res) => {
+  const idx = store.questions.findIndex((q) => q.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: 'Question not found.' });
     return;
@@ -606,7 +793,9 @@ app.put('/api/admin/questions/:id', requireAdmin, (req, res) => {
     prompt: body.prompt !== undefined ? String(body.prompt).trim() : existing.prompt,
     summary: body.summary !== undefined ? String(body.summary).trim() : existing.summary,
     chapterId: body.chapterId !== undefined ? String(body.chapterId) : existing.chapterId,
-    difficulty: ['Easy', 'Medium', 'Hard'].includes(body.difficulty) ? body.difficulty : existing.difficulty,
+    difficulty: ['Easy', 'Medium', 'Hard'].includes(body.difficulty)
+      ? body.difficulty
+      : existing.difficulty,
     points: body.points !== undefined && Number(body.points) > 0 ? Number(body.points) : existing.points,
     hints: Array.isArray(body.hints) ? body.hints.map(String) : existing.hints,
     lenses: body.lenses
@@ -618,7 +807,8 @@ app.put('/api/admin/questions/:id', requireAdmin, (req, res) => {
       : existing.lenses,
     sampleOutput: body.sampleOutput !== undefined ? String(body.sampleOutput) : existing.sampleOutput,
     starterPython: body.starterPython !== undefined ? String(body.starterPython) : existing.starterPython,
-    solutionPython: body.solutionPython !== undefined ? String(body.solutionPython) : existing.solutionPython,
+    solutionPython:
+      body.solutionPython !== undefined ? String(body.solutionPython) : existing.solutionPython,
     solutionC: body.solutionC !== undefined ? String(body.solutionC) : existing.solutionC,
   };
   store.questions[idx] = updated;
@@ -626,8 +816,7 @@ app.put('/api/admin/questions/:id', requireAdmin, (req, res) => {
   res.json({ question: updated });
 });
 
-// Admin: Delete question
-app.delete('/api/admin/questions/:id', requireAdmin, (req, res) => {
+app.delete('/api/admin/questions/:id', requireCredentialAdmin, (req, res) => {
   const idx = store.questions.findIndex((q) => q.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: 'Question not found.' });
@@ -638,8 +827,8 @@ app.delete('/api/admin/questions/:id', requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
-// Admin: Student roster & progress
-app.get('/api/admin/students', requireAdmin, (_req, res) => {
+// Admin: Student roster & chapter progress (works for both Credential Admin and Firebase Admin)
+app.get('/api/admin/students', requireAnyAdmin, (_req, res) => {
   const students = store.accounts
     .filter((a) => a.role === 'student')
     .map((a) => ({
@@ -647,6 +836,10 @@ app.get('/api/admin/students', requireAdmin, (_req, res) => {
       name: a.name,
       rollNo: a.rollNo || '',
       solvedCount: a.solvedIds.length,
+      solvedIds: a.solvedIds,
+      completedTutorialSteps: Array.isArray(a.completedTutorialSteps)
+        ? a.completedTutorialSteps
+        : [],
       totalPoints: computePoints(a.solvedIds),
       lastActive: a.lastActive,
     }));
@@ -654,9 +847,14 @@ app.get('/api/admin/students', requireAdmin, (_req, res) => {
 });
 
 // Admin: Extract questions from uploaded PDF via Gemini multimodal Interactions API
-app.post('/api/admin/upload-pdf', requireAdmin, async (req, res) => {
+app.post('/api/admin/upload-pdf', requireAnyAdmin, async (req, res) => {
   const base64Data = String(req.body?.base64Data || '').trim();
   const targetChapterId = String(req.body?.targetChapterId || 'simple-math').trim();
+  const chapterIds =
+    Array.isArray(req.body?.chapterIds) && req.body.chapterIds.length > 0
+      ? req.body.chapterIds.map(String)
+      : store.chapters.map((c) => c.id);
+
   if (!base64Data) {
     res.status(400).json({ error: 'No PDF data received.' });
     return;
@@ -680,7 +878,7 @@ app.post('/api/admin/upload-pdf', requireAdmin, async (req, res) => {
         },
         {
           type: 'text',
-          text: `Extract up to 12 programming / flowchart / problem-solving questions from this PDF document. For each question, produce a concise HackerRank-style shortTitle (3-5 words), full prompt, difficulty (Easy, Medium, or Hard), one-line summary, 2-3 hints, a 3-lens explanation (intuitive: ELI10 everyday analogy; algorithmic: step-by-step pseudocode; codeMemory: types/memory/edge cases), a clean runnable solutionPython, a solutionC snippet, and sampleOutput. Set chapterId to "${targetChapterId}" unless the question clearly belongs to one of: ${store.chapters.map((c) => c.id).join(', ')}.`,
+          text: `Extract up to 12 programming / flowchart / problem-solving questions from this PDF document. For each question, produce a concise HackerRank-style shortTitle (3-5 words), full prompt, difficulty (Easy, Medium, or Hard), one-line summary, 2-3 hints, a 3-lens explanation (intuitive: ELI10 everyday analogy; algorithmic: step-by-step pseudocode; codeMemory: types/memory/edge cases), a clean runnable solutionPython, a solutionC snippet, and sampleOutput. Set chapterId to "${targetChapterId}" unless the question clearly belongs to one of: ${chapterIds.join(', ')}.`,
         },
       ],
       store: false,
@@ -711,7 +909,18 @@ app.post('/api/admin/upload-pdf', requireAdmin, async (req, res) => {
               solutionC: { type: 'string' },
               sampleOutput: { type: 'string' },
             },
-            required: ['shortTitle', 'prompt', 'difficulty', 'chapterId', 'summary', 'hints', 'lenses', 'solutionPython', 'solutionC', 'sampleOutput'],
+            required: [
+              'shortTitle',
+              'prompt',
+              'difficulty',
+              'chapterId',
+              'summary',
+              'hints',
+              'lenses',
+              'solutionPython',
+              'solutionC',
+              'sampleOutput',
+            ],
           },
         },
       },
@@ -723,7 +932,10 @@ app.post('/api/admin/upload-pdf', requireAdmin, async (req, res) => {
       ? parsed.map((item) => ({
           shortTitle: String(item.shortTitle || 'Imported Question'),
           prompt: String(item.prompt || ''),
-          difficulty: (['Easy', 'Medium', 'Hard'].includes(item.difficulty) ? item.difficulty : 'Medium') as 'Easy' | 'Medium' | 'Hard',
+          difficulty: (['Easy', 'Medium', 'Hard'].includes(item.difficulty) ? item.difficulty : 'Medium') as
+            | 'Easy'
+            | 'Medium'
+            | 'Hard',
           chapterId: String(item.chapterId || targetChapterId),
           summary: String(item.summary || ''),
           hints: Array.isArray(item.hints) ? item.hints.map(String) : [],
@@ -746,76 +958,436 @@ app.post('/api/admin/upload-pdf', requireAdmin, async (req, res) => {
   }
 });
 
-// AI Tutor Assistant ("Explain like I'm 10", analogy, dry-run, traps, hint, chat)
-app.post('/api/ai/tutor', requireAuth, async (req, res) => {
-  if (!process.env.GEMINI_API_KEY) {
-    res.status(503).json({
-      error: 'Gemini API key is not configured yet. Please add GEMINI_API_KEY in Settings > Secrets.',
+// AI Tutor Assistant — routed strictly server-side through Cloudflare Workers AI
+type WorkerTutorMode = 'explain' | 'dryrun' | 'analogy' | 'hint';
+
+const TUTOR_DEFAULT_QUESTIONS: Record<string, string> = {
+  explain: 'Explain this problem clearly and concisely.',
+  dryrun: 'Walk through a step-by-step dry run with small concrete values showing variable states.',
+  analogy: 'Give a simple real-world analogy for this problem and its variables.',
+  hint: 'Give one helpful guiding hint without revealing the full solution.',
+  eli10: 'Explain this concept simply like I am 10 years old, using everyday words and zero jargon.',
+  traps: 'List the top 3 common beginner mistakes or edge cases for this problem.',
+  chat: 'Help me understand this programming problem.',
+};
+
+const TUTOR_WORKER_MODE_MAP: Record<string, WorkerTutorMode> = {
+  explain: 'explain',
+  dryrun: 'dryrun',
+  analogy: 'analogy',
+  hint: 'hint',
+  eli10: 'analogy',
+  traps: 'explain',
+  chat: 'explain',
+};
+
+const TUTOR_LENS_GUIDE: Record<string, string> = {
+  number: 'Number Lens (digits, place values, math operations, iteration trace table)',
+  story: 'Story Lens (vivid everyday analogies like queues, coins, containers, or checkpoints)',
+  science: 'Science Lens (physics, biology, or chemistry analogies like circuits, switches, or transfers)',
+  intuitive: 'Story / Intuitive Lens (everyday analogies, zero jargon)',
+  algorithmic: 'Algorithmic Lens (numbered pseudocode steps and dry-run tracing)',
+  codeMemory: 'Code & Memory Lens (C data types, stack memory, and edge cases)',
+};
+
+const MAX_TUTOR_HISTORY = 8;
+const MAX_MESSAGE_CHARS = 2000;
+const MAX_CODE_CHARS = 6000;
+
+function extractCandidatePartsText(candidates: unknown): string {
+  if (!Array.isArray(candidates) || !candidates[0] || typeof candidates[0] !== 'object') {
+    return '';
+  }
+  const first = candidates[0] as Record<string, unknown>;
+  const content = first.content && typeof first.content === 'object'
+    ? (first.content as Record<string, unknown>)
+    : null;
+  const parts = content && Array.isArray(content.parts) ? content.parts : [];
+  return parts
+    .filter(
+      (p): p is { text: string; thought?: boolean } =>
+        Boolean(p) &&
+        typeof p === 'object' &&
+        (p as { thought?: unknown }).thought !== true &&
+        typeof (p as { text?: unknown }).text === 'string'
+    )
+    .map((p) => p.text)
+    .join('')
+    .trim();
+}
+
+function extractFinishReason(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as Record<string, unknown>;
+  const c0 = Array.isArray(obj.candidates) && obj.candidates[0] && typeof obj.candidates[0] === 'object'
+    ? (obj.candidates[0] as Record<string, unknown>)
+    : null;
+  if (c0 && typeof c0.finishReason === 'string') return c0.finishReason;
+  const ch0 = Array.isArray(obj.choices) && obj.choices[0] && typeof obj.choices[0] === 'object'
+    ? (obj.choices[0] as Record<string, unknown>)
+    : null;
+  if (ch0 && typeof ch0.finish_reason === 'string') return ch0.finish_reason;
+  const resObj = obj.result && typeof obj.result === 'object' ? (obj.result as Record<string, unknown>) : null;
+  if (resObj) return extractFinishReason(resObj);
+  if (typeof obj.finishReason === 'string') return obj.finishReason;
+  return null;
+}
+
+function extractWorkerReply(payload: unknown): string | null {
+  if (typeof payload === 'string') {
+    const trimmed = payload.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (!payload || typeof payload !== 'object') return null;
+
+  const obj = payload as Record<string, unknown>;
+  const resObj = obj.result && typeof obj.result === 'object' ? (obj.result as Record<string, unknown>) : null;
+
+  const candidates: unknown[] = [
+    obj.answer,
+    obj.reply,
+    extractCandidatePartsText(obj.candidates),
+    resObj ? extractCandidatePartsText(resObj.candidates) : '',
+    Array.isArray(obj.choices) && obj.choices[0] && typeof obj.choices[0] === 'object'
+      ? ((obj.choices[0] as Record<string, unknown>).message as Record<string, unknown> | undefined)
+          ?.content
+      : undefined,
+    resObj &&
+    Array.isArray(resObj.choices) &&
+    resObj.choices[0] &&
+    typeof resObj.choices[0] === 'object'
+      ? ((resObj.choices[0] as Record<string, unknown>).message as Record<string, unknown> | undefined)
+          ?.content
+      : undefined,
+    obj.response,
+    resObj?.response,
+    resObj?.reply,
+    obj.output,
+    obj.text,
+    obj.message,
+    obj.data && typeof obj.data === 'object'
+      ? (obj.data as Record<string, unknown>).response
+      : undefined,
+  ];
+
+  for (const val of candidates) {
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return null;
+}
+
+function classifyWorkerError(
+  status: number,
+  rawMessage: string,
+  details = ''
+): { status: number; message: string } {
+  const combined = `${rawMessage} ${details}`.toLowerCase();
+  if (
+    combined.includes('2021') ||
+    combined.includes('unified billing credits') ||
+    combined.includes('insufficient credits') ||
+    combined.includes('billing credits')
+  ) {
+    return {
+      status: 402,
+      message:
+        'Cloudflare AI Gateway reports insufficient unified billing credits for this provider model. Add credits in the Cloudflare AI Gateway dashboard or switch the Worker to a native @cf/* Workers AI model.',
+    };
+  }
+  if (
+    status === 429 ||
+    combined.includes('quota') ||
+    combined.includes('rate limit') ||
+    combined.includes('neurons') ||
+    combined.includes('limit exceeded') ||
+    combined.includes('exhausted')
+  ) {
+    return {
+      status: 429,
+      message:
+        'The AI Tutor usage limit or quota has been reached. Please try again later.',
+    };
+  }
+  if (status === 400) {
+    return {
+      status: 400,
+      message: details || rawMessage || 'Invalid request sent to the AI Tutor.',
+    };
+  }
+  if (status === 503 || status === 502 || status === 504) {
+    return {
+      status,
+      message: rawMessage || details || 'The AI Tutor is temporarily unavailable. Please try again.',
+    };
+  }
+  return {
+    status: status >= 400 && status < 600 ? status : 502,
+    message: rawMessage || details || 'Unable to reach the AI Tutor right now. Please try again.',
+  };
+}
+
+async function callCloudflareWorker(
+  workerUrl: string,
+  payload: Record<string, unknown>
+): Promise<{ ok: boolean; status: number; data: unknown; rawText: string }> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), WORKER_TIMEOUT_MS);
+  try {
+    const response = await fetch(workerUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const rawText = await response.text();
+    let data: unknown = null;
+    try {
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+    return { ok: response.ok, status: response.status, data, rawText };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function handleTutorRequest(req: Request, res: Response) {
+  // For cookie-authenticated POST calls without a Bearer header, verify same-origin host
+  if (!req.headers.authorization && req.headers.origin) {
+    try {
+      const originHost = new URL(String(req.headers.origin)).host;
+      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+      if (expectedHost && originHost !== expectedHost) {
+        res.status(403).json({ error: 'Cross-origin request rejected.' });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+  }
+
+  let workerUrl: string;
+  try {
+    workerUrl = getCloudflareWorkerUrl();
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'AI Tutor endpoint configuration is invalid.',
     });
     return;
   }
 
-  const { mode = 'chat', message = '', questionTitle = '', questionPrompt = '', activeLens = '', userCode = '', history = [] } = req.body || {};
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const rawMode = typeof body.mode === 'string' ? body.mode.trim().toLowerCase() : 'chat';
+  const normalizedMode = Object.prototype.hasOwnProperty.call(TUTOR_WORKER_MODE_MAP, rawMode)
+    ? rawMode
+    : 'chat';
+  const workerMode: WorkerTutorMode = TUTOR_WORKER_MODE_MAP[normalizedMode];
 
-  const modeInstructions: Record<string, string> = {
-    eli10: 'Explain this concept like I am 10 years old! Use super clear everyday words, a fun short analogy (apples, boxes, doors, games), and zero heavy jargon.',
-    analogy: 'Give a crisp real-world analogy mapping every variable/step of this problem to physical objects.',
-    dryrun: 'Walk through a short concrete dry run with small numbers showing how variables change step-by-step in a neat mini table.',
-    traps: 'List the top 3 sneaky beginner mistakes or edge cases (like integer division, missing braces, off-by-one, or = vs ==) for this question.',
-    hint: 'Give only ONE helpful guiding hint so the student can solve it themselves without spoiling the full solution.',
-    chat: 'Answer the student’s question clearly, warmly, and concisely.',
-  };
+  const message =
+    typeof body.message === 'string' ? body.message.trim().slice(0, MAX_MESSAGE_CHARS) : '';
+  const questionTitle =
+    typeof body.questionTitle === 'string' ? body.questionTitle.trim().slice(0, 160) : '';
+  const questionPrompt =
+    typeof body.questionPrompt === 'string' ? body.questionPrompt.trim().slice(0, 1500) : '';
+  const activeLens =
+    typeof body.activeLens === 'string' ? body.activeLens.trim().slice(0, 40) : '';
+  const userCode =
+    typeof body.userCode === 'string' ? body.userCode.slice(0, MAX_CODE_CHARS) : '';
 
-  const lensGuide: Record<string, string> = {
-    number: 'Number Lens (focus on digits, place values, math operations, and iteration trace table)',
-    story: 'Story Lens (focus on vivid everyday analogies like elevator queues, coins, juice glasses, or checkpoints)',
-    science: 'Science Lens (focus on biology, physics, or chemistry analogies like DNA strands, voltage switches, or beaker transfers)',
-    intuitive: 'Story / Intuitive Lens (focus on everyday analogies and zero jargon)',
-    algorithmic: 'Algorithmic Lens (focus on numbered pseudocode steps and dry-run tracing)',
-    codeMemory: 'Code & Memory Lens (focus on C data types, stack memory, and pitfalls)',
-  };
+  const rawHistory: unknown[] = Array.isArray(body.messages)
+    ? body.messages
+    : Array.isArray(body.history)
+    ? body.history
+    : [];
+  const sanitizedHistory: { role: 'user' | 'assistant'; content: string }[] = rawHistory
+    .filter((item): item is { role: 'user' | 'assistant'; content?: string; text?: string } => {
+      if (!item || typeof item !== 'object') return false;
+      const role = (item as { role?: unknown }).role;
+      if (role !== 'user' && role !== 'assistant') return false;
+      const txt =
+        typeof (item as { content?: unknown }).content === 'string'
+          ? (item as { content: string }).content
+          : typeof (item as { text?: unknown }).text === 'string'
+          ? (item as { text: string }).text
+          : '';
+      return txt.trim().length > 0;
+    })
+    .slice(-MAX_TUTOR_HISTORY)
+    .map((item) => ({
+      role: item.role,
+      content: (typeof item.content === 'string' ? item.content : item.text || '')
+        .trim()
+        .slice(0, MAX_MESSAGE_CHARS),
+    }));
 
-  const contextBlock = [
+  const contextLines = [
     questionTitle ? `Current Problem: ${questionTitle}` : '',
     questionPrompt ? `Problem Statement: ${questionPrompt}` : '',
-    activeLens ? `Active Study Lens: ${lensGuide[activeLens] || activeLens}` : '',
-    userCode ? `Student Code:\n${String(userCode).slice(0, 1200)}` : '',
+    activeLens ? `Active Study Lens: ${TUTOR_LENS_GUIDE[activeLens] || activeLens}` : '',
+    userCode.trim() ? `Student Code:\n\`\`\`\n${userCode}\n\`\`\`` : '',
   ]
     .filter(Boolean)
     .join('\n');
 
-  const priorTranscript = Array.isArray(history)
-    ? history
-        .slice(-6)
-        .map((h: { role: string; text: string }) => `${h.role === 'user' ? 'Student' : 'Tutor'}: ${h.text}`)
-        .join('\n')
-    : '';
+  const modeTaskPrefix =
+    normalizedMode === 'eli10'
+      ? TUTOR_DEFAULT_QUESTIONS.eli10
+      : normalizedMode === 'traps'
+      ? TUTOR_DEFAULT_QUESTIONS.traps
+      : '';
 
-  const userPrompt = `${contextBlock ? contextBlock + '\n\n' : ''}${priorTranscript ? priorTranscript + '\n\n' : ''}Task: ${modeInstructions[mode] || modeInstructions.chat}${message ? `\nStudent asks: ${message}` : ''}`;
+  const currentQuestion = [
+    modeTaskPrefix,
+    message ||
+      (typeof body.question === 'string' ? body.question.trim().slice(0, MAX_MESSAGE_CHARS) : '') ||
+      (!modeTaskPrefix ? TUTOR_DEFAULT_QUESTIONS[normalizedMode] : ''),
+  ]
+    .filter(Boolean)
+    .join('\n');
 
+  const composedQuestion = [
+    contextLines ? `[Study Context]\n${contextLines}` : '',
+    currentQuestion,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const workerPayload = {
+    question: composedQuestion,
+    mode: workerMode,
+    messages: sanitizedHistory,
+  };
+
+  const startedAt = Date.now();
   try {
-    const interaction = await getAiClient().interactions.create({
-      model: 'gemini-helium',
-      system_instruction:
-        'You are a friendly, clear programming tutor inside LogicLens. Keep explanations short, structured, and encouraging (under 220 words unless asked for more). Use plain text with clean line breaks and bullet points. Never mention internal tools or external visualizer brand names.',
-      input: userPrompt,
-      store: false,
-      generation_config: { thinking_level: 'low' },
-    });
+    let result;
+    try {
+      result = await callCloudflareWorker(workerUrl, workerPayload);
+    } catch (networkErr) {
+      // One short retry only for transient network disconnects (not timeouts or HTTP 503 JSON)
+      if (networkErr instanceof Error && networkErr.name === 'AbortError') {
+        throw networkErr;
+      }
+      console.warn('[AI Tutor] Network error reaching Cloudflare Worker, retrying once:', {
+        mode: workerMode,
+        error: networkErr instanceof Error ? networkErr.message : String(networkErr),
+      });
+      await new Promise((r) => setTimeout(r, 350));
+      result = await callCloudflareWorker(workerUrl, workerPayload);
+    }
 
-    const reply = interaction.output_text?.trim();
-    if (!reply) {
-      res.status(502).json({ error: 'Empty response received from tutor model.' });
+    const elapsedMs = Date.now() - startedAt;
+    const parsedObj =
+      result.data && typeof result.data === 'object'
+        ? (result.data as Record<string, unknown>)
+        : null;
+    const responseKeys = parsedObj ? Object.keys(parsedObj).slice(0, 12) : [];
+    const finishReason = extractFinishReason(result.data);
+    const responseModel =
+      parsedObj && typeof parsedObj.model === 'string'
+        ? parsedObj.model
+        : CLOUDFLARE_AI_MODEL;
+
+    if (!result.ok || parsedObj?.success === false) {
+      const workerErr =
+        parsedObj && typeof parsedObj.error === 'string' ? parsedObj.error.trim() : '';
+      const workerDetails =
+        parsedObj && typeof parsedObj.details === 'string' ? parsedObj.details.trim() : '';
+      const mapped = classifyWorkerError(result.status, workerErr, workerDetails);
+      console.error('[AI Tutor] Cloudflare Worker error response:', {
+        modelId: responseModel,
+        mode: workerMode,
+        priorMessages: sanitizedHistory.length,
+        status: result.status,
+        elapsedMs,
+        responseStructure: responseKeys,
+        finishReason,
+        extracted: false,
+        error: workerErr || 'Non-OK response without error message',
+        ...(workerDetails ? { details: workerDetails } : {}),
+      });
+      res.status(mapped.status).json({ error: mapped.message });
       return;
     }
-    res.json({ reply });
-  } catch (err) {
-    const { status, message } = formatGeminiError(err);
-    res.status(status).json({ error: message });
-  }
-});
 
-// Mount Vite dev middleware in development or static dist in production
+    const reply = extractWorkerReply(result.data);
+    if (!reply) {
+      console.error('[AI Tutor] Cloudflare Worker returned empty or unrecognized payload:', {
+        modelId: responseModel,
+        mode: workerMode,
+        priorMessages: sanitizedHistory.length,
+        status: result.status,
+        elapsedMs,
+        responseStructure: responseKeys,
+        finishReason,
+        extracted: false,
+        isJson: parsedObj !== null,
+      });
+      res.status(502).json({
+        error: 'The AI Tutor returned an unexpected or empty response. Please try again.',
+      });
+      return;
+    }
+
+    console.info('[AI Tutor] Cloudflare Worker reply extracted:', {
+      modelId: responseModel,
+      mode: workerMode,
+      priorMessages: sanitizedHistory.length,
+      status: result.status,
+      elapsedMs,
+      responseStructure: responseKeys,
+      finishReason,
+      extracted: true,
+      replyLength: reply.length,
+    });
+
+    res.json({
+      success: true,
+      reply,
+      answer: reply,
+      provider: 'cloudflare',
+      mode: parsedObj && typeof parsedObj.mode === 'string' ? parsedObj.mode : workerMode,
+      model: responseModel,
+    });
+  } catch (err) {
+    const elapsedMs = Date.now() - startedAt;
+    if (err instanceof Error && err.name === 'AbortError') {
+      console.error('[AI Tutor] Cloudflare Worker request timed out:', {
+        modelId: CLOUDFLARE_AI_MODEL,
+        mode: workerMode,
+        priorMessages: sanitizedHistory.length,
+        elapsedMs,
+        extracted: false,
+      });
+      res.status(504).json({
+        error: 'The AI Tutor request timed out. Please try again.',
+      });
+      return;
+    }
+    console.error('[AI Tutor] Failed to reach Cloudflare Worker:', {
+      modelId: CLOUDFLARE_AI_MODEL,
+      mode: workerMode,
+      priorMessages: sanitizedHistory.length,
+      elapsedMs,
+      extracted: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    res.status(502).json({
+      error: 'Could not connect to the AI Tutor service. Please check your connection and try again.',
+    });
+  }
+}
+
+app.post('/api/ai/tutor', requireAnyAuth, handleTutorRequest);
+app.post('/api/tutor', requireAnyAuth, handleTutorRequest);
+
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {

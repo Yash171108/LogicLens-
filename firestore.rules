@@ -1,0 +1,268 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ── Global Primitives ──
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == '26l274@psgitech.ac.in';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isBootstrapAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // ── Validation Blueprints (Anti-Update-Gap) ──
+    function isValidStringArray(arr, maxLen) {
+      return arr is list &&
+        arr.size() <= maxLen &&
+        (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'role', 'displayName', 'email', 'rollNo',
+          'solvedIds', 'bookmarkedIds', 'completedTutorialSteps',
+          'totalPoints', 'createdAt', 'updatedAt', 'lastActive'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'role', 'displayName', 'email', 'rollNo',
+          'solvedIds', 'bookmarkedIds', 'completedTutorialSteps',
+          'totalPoints', 'createdAt', 'updatedAt', 'lastActive'
+        ]) &&
+        data.uid is string && data.uid == uid && isValidId(data.uid) &&
+        data.role in ['student', 'admin'] &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() <= 120 &&
+        data.rollNo is string && data.rollNo.size() <= 32 && data.rollNo.matches('^[a-zA-Z0-9_\\- ]*$') &&
+        isValidStringArray(data.solvedIds, 250) &&
+        isValidStringArray(data.bookmarkedIds, 250) &&
+        isValidStringArray(data.completedTutorialSteps, 20) &&
+        (data.totalPoints is int || data.totalPoints is float) &&
+        data.totalPoints >= 0 && data.totalPoints <= 100000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.lastActive is timestamp;
+    }
+
+    function isValidUserDraft(data, uid, questionId) {
+      return data.keys().hasAll(['ownerId', 'questionId', 'code', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'questionId', 'code', 'flowchart', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == uid && isValidId(data.ownerId) &&
+        data.questionId is string && data.questionId == questionId && isValidId(data.questionId) &&
+        data.code is string && data.code.size() <= 20000 &&
+        (!('flowchart' in data) || (
+          data.flowchart is map &&
+          data.flowchart.keys().hasAll(['nodes', 'edges']) &&
+          data.flowchart.keys().hasOnly(['nodes', 'edges']) &&
+          data.flowchart.nodes is list && data.flowchart.nodes.size() <= 80 &&
+          data.flowchart.edges is list && data.flowchart.edges.size() <= 160
+        )) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedAt']) &&
+        data.uid is string && data.uid == uid && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidChapter(data, chapterId) {
+      return data.keys().hasAll([
+          'id', 'number', 'title', 'shortDescription',
+          'topics', 'estimatedTime', 'includeFlowchart', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'number', 'title', 'shortDescription',
+          'topics', 'estimatedTime', 'includeFlowchart', 'isCustom', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == chapterId && isValidId(data.id) &&
+        (data.number is int || data.number is float) && data.number >= 1 && data.number <= 500 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.shortDescription is string && data.shortDescription.size() <= 500 &&
+        isValidStringArray(data.topics, 10) &&
+        data.estimatedTime is string && data.estimatedTime.size() <= 40 &&
+        data.includeFlowchart is bool &&
+        (!('isCustom' in data) || data.isCustom is bool) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestion(data, questionId) {
+      return data.keys().hasAll([
+          'id', 'chapterId', 'order', 'shortTitle', 'prompt',
+          'difficulty', 'points', 'summary', 'hints', 'lenses',
+          'sampleInputs', 'sampleOutput', 'testCases',
+          'starterPython', 'solutionPython', 'solutionC', 'flowchart', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'chapterId', 'order', 'shortTitle', 'prompt', 'subtopic',
+          'difficulty', 'points', 'summary', 'hints', 'lenses',
+          'sampleInputs', 'sampleOutput', 'testCases',
+          'starterPython', 'solutionPython', 'solutionC', 'flowchart',
+          'isCustom', 'source', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == questionId && isValidId(data.id) &&
+        data.chapterId is string && isValidId(data.chapterId) &&
+        (data.order is int || data.order is float) && data.order >= 0 && data.order <= 1000 &&
+        data.shortTitle is string && data.shortTitle.size() >= 1 && data.shortTitle.size() <= 140 &&
+        data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 4000 &&
+        (!('subtopic' in data) || (data.subtopic is string && data.subtopic.size() <= 120)) &&
+        data.difficulty in ['Easy', 'Medium', 'Hard'] &&
+        (data.points is int || data.points is float) && data.points >= 1 && data.points <= 500 &&
+        data.summary is string && data.summary.size() <= 500 &&
+        isValidStringArray(data.hints, 20) &&
+        data.lenses is map &&
+        data.lenses.keys().hasAll(['intuitive', 'algorithmic', 'codeMemory']) &&
+        data.lenses.keys().hasOnly(['intuitive', 'algorithmic', 'codeMemory']) &&
+        data.lenses.intuitive is string && data.lenses.intuitive.size() <= 4000 &&
+        data.lenses.algorithmic is string && data.lenses.algorithmic.size() <= 4000 &&
+        data.lenses.codeMemory is string && data.lenses.codeMemory.size() <= 4000 &&
+        data.sampleInputs is list && data.sampleInputs.size() <= 12 &&
+        data.sampleOutput is string && data.sampleOutput.size() <= 500 &&
+        data.testCases is list && data.testCases.size() <= 20 &&
+        data.starterPython is string && data.starterPython.size() <= 12000 &&
+        data.solutionPython is string && data.solutionPython.size() <= 12000 &&
+        data.solutionC is string && data.solutionC.size() <= 12000 &&
+        data.flowchart is map &&
+        data.flowchart.keys().hasAll(['nodes', 'edges']) &&
+        data.flowchart.keys().hasOnly(['nodes', 'edges']) &&
+        data.flowchart.nodes is list && data.flowchart.nodes.size() <= 80 &&
+        data.flowchart.edges is list && data.flowchart.edges.size() <= 160 &&
+        (!('isCustom' in data) || data.isCustom is bool) &&
+        (!('source' in data) || (data.source is string && data.source.size() <= 120)) &&
+        data.updatedAt is timestamp;
+    }
+
+    // ── /users/{uid} (PII restricted to owner and verified admin) ──
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isOwner(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().lastActive == request.time &&
+        (
+          incoming().role == 'student' ||
+          (incoming().role == 'admin' && isAdmin())
+        );
+
+      allow update: if isVerifiedUser() &&
+        isValidId(uid) &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().lastActive == request.time &&
+        (
+          (
+            isOwner(uid) &&
+            incoming().role == existing().role &&
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'rollNo', 'solvedIds', 'bookmarkedIds',
+              'completedTutorialSteps', 'totalPoints', 'updatedAt', 'lastActive'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'rollNo', 'role', 'solvedIds', 'bookmarkedIds',
+              'completedTutorialSteps', 'totalPoints', 'updatedAt', 'lastActive'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(uid);
+
+      // ── /users/{uid}/drafts/{questionId} (Per-question student code & flowchart saves) ──
+      match /drafts/{questionId} {
+        allow get: if isSignedIn() && isValidId(uid) && isValidId(questionId) && (isOwner(uid) || isAdmin());
+        allow list: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+
+        allow create: if isVerifiedUser() &&
+          isValidId(uid) &&
+          isValidId(questionId) &&
+          isOwner(uid) &&
+          exists(/databases/$(database)/documents/users/$(uid)) &&
+          isValidUserDraft(incoming(), uid, questionId) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser() &&
+          isValidId(uid) &&
+          isValidId(questionId) &&
+          isOwner(uid) &&
+          exists(/databases/$(database)/documents/users/$(uid)) &&
+          isValidUserDraft(incoming(), uid, questionId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().questionId == existing().questionId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['code', 'flowchart', 'updatedAt']);
+
+        allow delete: if isVerifiedUser() && isValidId(uid) && isValidId(questionId) && (isOwner(uid) || isAdmin());
+      }
+    }
+
+    // ── /admins/{uid} ──
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(uid) && isValidAdminRecord(incoming(), uid) && incoming().grantedAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isAdmin() && isValidId(uid);
+    }
+
+    // ── /chapters/{chapterId} (Shared non-PII curriculum catalog; writes admin-only) ──
+    match /chapters/{chapterId} {
+      allow get: if isSignedIn() && isValidId(chapterId);
+      allow list: if isSignedIn();
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(chapterId) && isValidChapter(incoming(), chapterId) && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidId(chapterId) && isValidChapter(incoming(), chapterId) && incoming().id == existing().id && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['number', 'title', 'shortDescription', 'topics', 'estimatedTime', 'includeFlowchart', 'isCustom', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isAdmin() && isValidId(chapterId);
+    }
+
+    // ── /questions/{questionId} (Shared non-PII problem bank; writes admin-only) ──
+    match /questions/{questionId} {
+      allow get: if isSignedIn() && isValidId(questionId);
+      allow list: if isSignedIn();
+      allow create: if isVerifiedUser() && isAdmin() && isValidId(questionId) && isValidQuestion(incoming(), questionId) && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isAdmin() && isValidId(questionId) && isValidQuestion(incoming(), questionId) && incoming().id == existing().id && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['chapterId', 'order', 'shortTitle', 'prompt', 'subtopic', 'difficulty', 'points', 'summary', 'hints', 'lenses', 'sampleInputs', 'sampleOutput', 'testCases', 'starterPython', 'solutionPython', 'solutionC', 'flowchart', 'isCustom', 'source', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isAdmin() && isValidId(questionId);
+    }
+  }
+}

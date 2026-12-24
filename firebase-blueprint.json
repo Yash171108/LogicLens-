@@ -1,0 +1,284 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated student or faculty admin profile with progress summary and bookmarks.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "admin"],
+          "description": "Access role assigned by server/admin policy."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name shown in sidebar and roster."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120,
+          "description": "Verified account email (PII restricted to owner and admin)."
+        },
+        "rollNo": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\- ]*$",
+          "description": "Optional student roll number."
+        },
+        "solvedIds": {
+          "type": "array",
+          "description": "Bounded list of solved question IDs (max 250)."
+        },
+        "bookmarkedIds": {
+          "type": "array",
+          "description": "Bounded list of bookmarked question IDs (max 250)."
+        },
+        "completedTutorialSteps": {
+          "type": "array",
+          "description": "Bounded list of completed Getting Started tutorial step IDs (max 20)."
+        },
+        "totalPoints": {
+          "type": "number",
+          "description": "Aggregate points earned across solved questions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        },
+        "lastActive": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last active timestamp."
+        }
+      },
+      "required": ["uid", "role", "displayName", "email", "rollNo", "solvedIds", "bookmarkedIds", "completedTutorialSteps", "totalPoints", "createdAt", "updatedAt", "lastActive"]
+    },
+    "UserDraft": {
+      "title": "UserDraft",
+      "description": "Per-question student draft C code and saved flowchart graph.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "flowchart": {
+          "type": "object",
+          "description": "Serialized flowchart nodes and edges map."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "questionId", "code", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin allowlist entry keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "Chapter": {
+      "title": "Chapter",
+      "description": "Curriculum chapter or tutorial module metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "number": {
+          "type": "number"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "shortDescription": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "topics": {
+          "type": "array",
+          "description": "Up to 10 topic tags."
+        },
+        "estimatedTime": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "includeFlowchart": {
+          "type": "boolean"
+        },
+        "isCustom": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "number", "title", "shortDescription", "topics", "estimatedTime", "includeFlowchart", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Practice problem with 3-lens explanations, hints, sample tests, and reference flowchart.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chapterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "number"
+        },
+        "shortTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "subtopic": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["Easy", "Medium", "Hard"]
+        },
+        "points": {
+          "type": "number"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "hints": {
+          "type": "array"
+        },
+        "lenses": {
+          "type": "object"
+        },
+        "sampleInputs": {
+          "type": "array"
+        },
+        "sampleOutput": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "testCases": {
+          "type": "array"
+        },
+        "starterPython": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "solutionPython": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "solutionC": {
+          "type": "string",
+          "maxLength": 12000
+        },
+        "flowchart": {
+          "type": "object"
+        },
+        "isCustom": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "chapterId", "order", "shortTitle", "prompt", "difficulty", "points", "summary", "hints", "lenses", "sampleInputs", "sampleOutput", "testCases", "starterPython", "solutionPython", "solutionC", "flowchart", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private student/faculty profile and bounded progress tracking arrays."
+    },
+    "/users/{uid}/drafts/{questionId}": {
+      "schema": { "$ref": "#/entities/UserDraft" },
+      "description": "Per-question C code drafts and standalone flowchart builder saves owned by uid."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Faculty admin UID allowlist."
+    },
+    "/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/Chapter" },
+      "description": "Shared curriculum chapters (read by signed-in users, managed by admins)."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/Question" },
+      "description": "Shared practice problem bank (read by signed-in users, managed by admins)."
+    }
+  }
+}

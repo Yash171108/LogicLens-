@@ -76,11 +76,13 @@ export interface Chapter {
 export interface AuthUser {
   id: string;
   role: 'student' | 'admin';
+  authProvider?: 'firebase' | 'credentials';
   name: string;
   rollNo?: string;
   email?: string;
   solvedIds: string[];
   bookmarkedIds: string[];
+  completedTutorialSteps?: string[];
   savedCode: Record<string, string>;
   savedFlowcharts: Record<string, FlowchartGraph>;
   totalPoints: number;
@@ -90,7 +92,10 @@ export interface StudentRosterItem {
   id: string;
   name: string;
   rollNo: string;
+  email?: string;
   solvedCount: number;
+  solvedIds: string[];
+  completedTutorialSteps: string[];
   totalPoints: number;
   lastActive: string;
 }

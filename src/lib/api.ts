@@ -1,6 +1,14 @@
 import { APP_CONFIG } from '../config/appConfig';
 import { storage } from '../config/storage';
-import { AuthUser, Chapter, ExtractedQuestionDraft, FlowchartGraph, Question, StudentRosterItem } from '../types';
+import type {
+  AuthUser,
+  Chapter,
+  ExtractedQuestionDraft,
+  FlowchartGraph,
+  Question,
+  StudentRosterItem,
+} from '../types';
+import { auth } from './firebase';
 
 export function getStoredToken(): string | null {
   return storage.get(APP_CONFIG.storageKeys.authToken);
@@ -16,13 +24,21 @@ function buildUrl(path: string): string {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
   };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
+
+  // Prefer Firebase ID token when signed in with Google; otherwise send signed credential token
+  const currentUser = auth.currentUser;
+  if (currentUser) {
+    const idToken = await currentUser.getIdToken();
+    headers['Authorization'] = `Bearer ${idToken}`;
+  } else {
+    const credToken = getStoredToken();
+    if (credToken) {
+      headers['Authorization'] = `Bearer ${credToken}`;
+    }
   }
 
   const res = await fetch(buildUrl(path), {
@@ -39,7 +55,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  getBootstrap: () => request<{ chapters: Chapter[]; questions: Question[]; user: AuthUser | null }>('/api/bootstrap'),
+  getBootstrap: () =>
+    request<{ chapters: Chapter[]; questions: Question[]; user: AuthUser | null }>('/api/bootstrap'),
 
   login: (payload: { mode: 'student' | 'admin'; identifier: string; password: string }) =>
     request<{ token: string; user: AuthUser }>('/api/auth/login', {
@@ -56,9 +73,12 @@ export const api = {
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
   saveProgress: (payload: {
-    questionId: string;
+    questionId?: string;
     solved?: boolean;
     bookmark?: boolean;
+    tutorialStepId?: string;
+    tutorialStepDone?: boolean;
+    rollNo?: string;
     code?: string;
     flowchart?: FlowchartGraph;
   }) =>
@@ -68,25 +88,26 @@ export const api = {
     }),
 
   createChapter: (payload: {
+    number?: number;
     title: string;
     shortDescription: string;
     topics: string[];
     estimatedTime: string;
     includeFlowchart: boolean;
   }) =>
-    request<{ chapter: Chapter }>('/api/admin/chapters', {
+    request<{ chapter: Chapter; chapters?: Chapter[] }>('/api/admin/chapters', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  updateChapter: (id: string, payload: Partial<Omit<Chapter, 'id' | 'number'>>) =>
-    request<{ chapter: Chapter }>(`/api/admin/chapters/${encodeURIComponent(id)}`, {
+  updateChapter: (id: string, payload: Partial<Omit<Chapter, 'id'>>) =>
+    request<{ chapter: Chapter; chapters?: Chapter[] }>(`/api/admin/chapters/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
 
   deleteChapter: (id: string) =>
-    request<{ ok: boolean }>(`/api/admin/chapters/${encodeURIComponent(id)}`, {
+    request<{ ok: boolean; chapters?: Chapter[] }>(`/api/admin/chapters/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
 
@@ -109,14 +130,19 @@ export const api = {
 
   getStudents: () => request<{ students: StudentRosterItem[] }>('/api/admin/students'),
 
-  uploadPdfQuestions: (payload: { fileName: string; base64Data: string; targetChapterId: string }) =>
+  uploadPdfQuestions: (payload: {
+    fileName: string;
+    base64Data: string;
+    targetChapterId: string;
+    chapterIds?: string[];
+  }) =>
     request<{ extracted: ExtractedQuestionDraft[] }>('/api/admin/upload-pdf', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
   askTutor: (payload: {
-    mode: 'eli10' | 'analogy' | 'dryrun' | 'traps' | 'hint' | 'chat';
+    mode: 'explain' | 'dryrun' | 'analogy' | 'hint' | 'eli10' | 'traps' | 'chat';
     message: string;
     questionTitle?: string;
     questionPrompt?: string;
@@ -124,7 +150,14 @@ export const api = {
     userCode?: string;
     history?: { role: 'user' | 'assistant'; text: string }[];
   }) =>
-    request<{ reply: string }>('/api/ai/tutor', {
+    request<{
+      success?: boolean;
+      reply?: string;
+      answer?: string;
+      provider?: string;
+      mode?: string;
+      model?: string;
+    }>('/api/ai/tutor', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

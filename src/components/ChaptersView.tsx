@@ -1,7 +1,10 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Bookmark, CheckCircle2, ChevronRight, Search } from 'lucide-react';
 import { FLOWCHART_DEFAULT_IDS } from '../data/chapters';
+import { sortChapters } from '../lib/chapterOrder';
 import type { AuthUser, Chapter, Difficulty, Question } from '../types';
+import heroLogicBlueprint from '../assets/images/hero_logic_blueprint_1797765140306.jpg';
+import { GettingStartedTutorial, TUTORIAL_STEP_IDS } from './GettingStartedTutorial';
 import { GlossaryText } from './GlossaryText';
 
 interface ChaptersViewProps {
@@ -12,7 +15,11 @@ interface ChaptersViewProps {
   onSelectChapter: (chapterId: string | null) => void;
   onOpenQuestion: (question: Question) => void;
   onToggleBookmark: (questionId: string, nextValue: boolean) => void;
+  onToggleTutorialStep: (stepId: string, done: boolean) => void;
   onOpenBuilder: () => void;
+  onOpenCodeLab: () => void;
+  onOpenBookmarks: () => void;
+  onOpenTutor: () => void;
 }
 
 export function ChaptersView({
@@ -23,7 +30,11 @@ export function ChaptersView({
   onSelectChapter,
   onOpenQuestion,
   onToggleBookmark,
+  onToggleTutorialStep,
   onOpenBuilder,
+  onOpenCodeLab,
+  onOpenBookmarks,
+  onOpenTutor,
 }: ChaptersViewProps) {
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -31,7 +42,8 @@ export function ChaptersView({
   const solvedSet = useMemo(() => new Set(user.solvedIds || []), [user]);
   const bookmarkedSet = useMemo(() => new Set(user.bookmarkedIds || []), [user]);
 
-  const activeChapter = chapters.find((c) => c.id === selectedChapterId) || null;
+  const orderedChapters = useMemo(() => sortChapters(chapters), [chapters]);
+  const activeChapter = orderedChapters.find((c) => c.id === selectedChapterId) || null;
 
   const chapterQuestions = useMemo(() => {
     if (!selectedChapterId) return [];
@@ -50,7 +62,27 @@ export function ChaptersView({
       .sort((a, b) => a.order - b.order);
   }, [questions, selectedChapterId, difficultyFilter, searchQuery]);
 
-  // ── Inside a Chapter: Vertical Stacked HackerRank-style Question List ──
+  // ── Chapter 1: Dedicated Interactive Website Tutorial ──
+  if (activeChapter?.id === 'getting-started') {
+    const nextChapter = orderedChapters.find((c) => c.id !== 'getting-started');
+    return (
+      <GettingStartedTutorial
+        totalChapters={chapters.length}
+        completedStepIds={user.completedTutorialSteps || []}
+        onToggleStep={onToggleTutorialStep}
+        onBack={() => onSelectChapter(null)}
+        onStartChapterTwo={() => {
+          if (nextChapter) onSelectChapter(nextChapter.id);
+        }}
+        onOpenBuilder={onOpenBuilder}
+        onOpenCodeLab={onOpenCodeLab}
+        onOpenBookmarks={onOpenBookmarks}
+        onOpenTutor={onOpenTutor}
+      />
+    );
+  }
+
+  // ── Inside a Regular Chapter: Vertical Stacked HackerRank-style Question List ──
   if (activeChapter) {
     const allInChapter = questions.filter((q) => q.chapterId === activeChapter.id);
     const solvedInChapter = allInChapter.filter((q) => solvedSet.has(q.id)).length;
@@ -263,7 +295,7 @@ export function ChaptersView({
         <div className="lg:col-span-5">
           <div className="h-56 sm:h-64 lg:h-full min-h-[240px] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
             <img
-              src="/src/assets/images/hero_logic_blueprint_1797765140306.jpg"
+              src={heroLogicBlueprint}
               alt="Geometric flowchart diagram illustration with connected oval, rectangle, parallelogram, and diamond nodes"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
@@ -286,31 +318,51 @@ export function ChaptersView({
       </div>
 
       <div className="w-full flex flex-col divide-y divide-slate-200 border-b border-slate-200 bg-white">
-        {chapters.map((chapter) => {
+        {orderedChapters.map((chapter) => {
+          const isTutorial = chapter.id === 'getting-started';
           const list = questions.filter((q) => q.chapterId === chapter.id);
-          const solved = list.filter((q) => solvedSet.has(q.id)).length;
-          const pct = list.length > 0 ? Math.round((solved / list.length) * 100) : 0;
+          const totalCount = isTutorial ? TUTORIAL_STEP_IDS.length : list.length;
+          const solved = isTutorial
+            ? (user.completedTutorialSteps || []).filter((id) =>
+                (TUTORIAL_STEP_IDS as readonly string[]).includes(id)
+              ).length
+            : list.filter((q) => solvedSet.has(q.id)).length;
+          const pct = totalCount > 0 ? Math.round((solved / totalCount) * 100) : 0;
           const hasFlowchart = chapter.includeFlowchart ?? FLOWCHART_DEFAULT_IDS.has(chapter.id);
 
           return (
             <button
               key={chapter.id}
               onClick={() => onSelectChapter(chapter.id)}
-              className="group w-full text-left bg-white px-4 sm:px-6 lg:px-10 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors hover:bg-emerald-50/40 cursor-pointer"
+              className={`group w-full text-left px-4 sm:px-6 lg:px-10 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors cursor-pointer ${
+                isTutorial ? 'bg-emerald-50/35 hover:bg-emerald-50/70' : 'bg-white hover:bg-emerald-50/40'
+              }`}
             >
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mb-1">
                   <span className="font-mono tabular-nums font-semibold text-emerald-700">
-                    Chapter {chapter.number}
+                    {isTutorial ? `Tutorial · Chapter ${chapter.number}` : `Chapter ${chapter.number}`}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">{list.length} questions</span>
+                  <span className="font-mono tabular-nums">
+                    {isTutorial ? '5 interactive lessons' : `${list.length} questions`}
+                  </span>
                   <span aria-hidden="true">·</span>
-                  <span>{hasFlowchart ? 'Algorithm + Flowchart' : 'Algorithm only'}</span>
+                  <span>
+                    {isTutorial
+                      ? 'Platform walkthrough'
+                      : hasFlowchart
+                      ? 'Visual Walkthrough + Code & Trace'
+                      : 'Algorithm & C Logic'}
+                  </span>
                   <span aria-hidden="true">·</span>
-                  <span>{chapter.estimatedTime}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{chapter.topics.slice(0, 3).join(', ')}</span>
+                  <span>{isTutorial ? '5 min' : chapter.estimatedTime}</span>
+                  {!isTutorial && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{chapter.topics.slice(0, 3).join(', ')}</span>
+                    </>
+                  )}
                 </div>
 
                 <h3 className="font-display text-xl sm:text-2xl font-bold text-slate-900 group-hover:text-emerald-800 transition-colors">
@@ -318,7 +370,9 @@ export function ChaptersView({
                 </h3>
 
                 <p className="text-sm text-slate-600 mt-1 leading-relaxed max-w-4xl">
-                  {chapter.shortDescription}
+                  {isTutorial
+                    ? 'Interactive guide on using the 3-lens Visual Walkthrough, dedicated Flowchart Builder, C Code & Trace, Bookmarks, and AI Tutor.'
+                    : chapter.shortDescription}
                 </p>
               </div>
 
@@ -326,9 +380,9 @@ export function ChaptersView({
                 {user && (
                   <div className="w-full space-y-1">
                     <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500">
-                      <span>Progress</span>
+                      <span>{isTutorial ? 'Guide' : 'Progress'}</span>
                       <span className="text-emerald-700 font-semibold">
-                        {solved}/{list.length} ({pct}%)
+                        {solved}/{totalCount} ({pct}%)
                       </span>
                     </div>
                     <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
@@ -340,7 +394,7 @@ export function ChaptersView({
                   </div>
                 )}
                 <span className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 group-hover:bg-emerald-800 rounded-lg transition-colors whitespace-nowrap">
-                  Open Chapter
+                  {isTutorial ? 'Start Tutorial' : 'Open Chapter'}
                   <ChevronRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
                 </span>
               </div>

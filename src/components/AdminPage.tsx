@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CheckSquare,
@@ -12,6 +12,20 @@ import {
 } from 'lucide-react';
 import { FLOWCHART_DEFAULT_IDS } from '../data/chapters';
 import { api } from '../lib/api';
+import {
+  clampChapterNumber,
+  normalizeChapters,
+  placeChapterAtNumber,
+  sortChapters,
+} from '../lib/chapterOrder';
+import {
+  deleteChapterFromFirestore,
+  deleteQuestionFromFirestore,
+  fetchStudentsFromFirestore,
+  saveChaptersBatchToFirestore,
+  saveQuestionToFirestore,
+  seedDefaultCatalogToFirestore,
+} from '../lib/firestoreStore';
 import type {
   AuthUser,
   Chapter,
@@ -25,18 +39,22 @@ interface AdminPageProps {
   user: AuthUser | null;
   chapters: Chapter[];
   questions: Question[];
+  hasCloudCatalog?: boolean;
   onRequireAdminAuth: () => void;
   onChaptersChanged: (next: Chapter[]) => void;
   onQuestionsChanged: (next: Question[]) => void;
+  onCatalogSynced?: () => void;
 }
 
 export function AdminPage({
   user,
   chapters,
   questions,
+  hasCloudCatalog = true,
   onRequireAdminAuth,
   onChaptersChanged,
   onQuestionsChanged,
+  onCatalogSynced,
 }: AdminPageProps) {
   const [subTab, setSubTab] = useState<'questions' | 'lessons' | 'pdf' | 'students'>('questions');
   const [chapterFilter, setChapterFilter] = useState<string>('all');
@@ -44,11 +62,13 @@ export function AdminPage({
   const [isNew, setIsNew] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
 
   // Lesson / chapter editor state
   const [lessonModal, setLessonModal] = useState<{
     mode: 'create' | 'edit';
     id?: string;
+    number: number;
     title: string;
     shortDescription: string;
     topicsText: string;
@@ -57,8 +77,10 @@ export function AdminPage({
   } | null>(null);
   const [lessonDeleteConfirmId, setLessonDeleteConfirmId] = useState<string | null>(null);
 
+  const orderedChapters = useMemo(() => sortChapters(chapters), [chapters]);
+
   // PDF extraction state
-  const [pdfChapterId, setPdfChapterId] = useState(chapters[0]?.id || 'simple-math');
+  const [pdfChapterId, setPdfChapterId] = useState(orderedChapters[0]?.id || 'simple-math');
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfFileName, setPdfFileName] = useState('');
   const [extracted, setExtracted] = useState<ExtractedQuestionDraft[]>([]);
@@ -68,11 +90,25 @@ export function AdminPage({
 
   useEffect(() => {
     if (user?.role === 'admin' && subTab === 'students') {
-      api.getStudents()
-        .then((res) => setStudents(res.students))
-        .catch(() => setStudents([]));
+      const loadRoster = async () => {
+        const merged = new Map<string, StudentRosterItem>();
+        if (user.authProvider === 'firebase') {
+          const cloud = await fetchStudentsFromFirestore(questions).catch(() => [] as StudentRosterItem[]);
+          cloud.forEach((s) => merged.set(s.id, s));
+        }
+        const cred = await api.getStudents().catch(() => ({ students: [] as StudentRosterItem[] }));
+        cred.students.forEach((s) => {
+          if (!merged.has(s.id)) merged.set(s.id, s);
+        });
+        setStudents(
+          Array.from(merged.values()).sort(
+            (a, b) => b.totalPoints - a.totalPoints || a.name.localeCompare(b.name)
+          )
+        );
+      };
+      void loadRoster();
     }
-  }, [user, subTab]);
+  }, [user, subTab, questions]);
 
   if (!user || user.role !== 'admin') {
     return (
@@ -85,14 +121,32 @@ export function AdminPage({
           onClick={onRequireAdminAuth}
           className="px-5 py-2.5 text-sm font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg cursor-pointer"
         >
-          Sign In as Admin
+          Back to Home
         </button>
       </section>
     );
   }
 
+  const isFirebase = user.authProvider === 'firebase';
   const visibleQuestions =
     chapterFilter === 'all' ? questions : questions.filter((q) => q.chapterId === chapterFilter);
+
+  const handleSyncCatalog = async () => {
+    setSyncingCatalog(true);
+    setStatusMsg(null);
+    try {
+      await seedDefaultCatalogToFirestore(chapters, questions);
+      onCatalogSynced?.();
+      setStatusMsg({
+        kind: 'ok',
+        text: `Synced ${chapters.length} chapters and ${questions.length} questions to Firebase Firestore.`,
+      });
+    } catch (err) {
+      setStatusMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Sync failed.' });
+    } finally {
+      setSyncingCatalog(false);
+    }
+  };
 
   const openCreateForm = () => {
     setIsNew(true);
@@ -137,19 +191,33 @@ export function AdminPage({
     setStatusMsg(null);
     try {
       if (isNew) {
-        const res = await api.createQuestion({
+        const chapterCount = questions.filter((q) => q.chapterId === editing.chapterId).length;
+        const newQ: Question = {
           ...editing,
+          id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          order: chapterCount + 1,
           hints: editing.hints.filter((h) => h.trim().length > 0),
+          isCustom: true,
+          source: 'Admin',
+        };
+        const saved = isFirebase
+          ? await saveQuestionToFirestore(newQ)
+          : (await api.createQuestion(newQ)).question;
+        onQuestionsChanged([...questions, saved]);
+        setStatusMsg({
+          kind: 'ok',
+          text: `Added "${saved.shortTitle}"${isFirebase ? ' to Firestore' : ''}.`,
         });
-        onQuestionsChanged([...questions, res.question]);
-        setStatusMsg({ kind: 'ok', text: `Added "${res.question.shortTitle}".` });
       } else {
-        const res = await api.updateQuestion(editing.id, {
+        const updatedPayload: Question = {
           ...editing,
           hints: editing.hints.filter((h) => h.trim().length > 0),
-        });
-        onQuestionsChanged(questions.map((q) => (q.id === res.question.id ? res.question : q)));
-        setStatusMsg({ kind: 'ok', text: `Saved changes to "${res.question.shortTitle}".` });
+        };
+        const saved = isFirebase
+          ? await saveQuestionToFirestore(updatedPayload)
+          : (await api.updateQuestion(editing.id, updatedPayload)).question;
+        onQuestionsChanged(questions.map((q) => (q.id === saved.id ? saved : q)));
+        setStatusMsg({ kind: 'ok', text: `Saved changes to "${saved.shortTitle}".` });
       }
       setEditing(null);
     } catch (err) {
@@ -159,10 +227,14 @@ export function AdminPage({
 
   const handleDelete = async (id: string) => {
     try {
-      await api.deleteQuestion(id);
+      if (isFirebase) {
+        await deleteQuestionFromFirestore(id);
+      } else {
+        await api.deleteQuestion(id);
+      }
       onQuestionsChanged(questions.filter((q) => q.id !== id));
       setDeleteConfirmId(null);
-      setStatusMsg({ kind: 'ok', text: 'Question removed.' });
+      setStatusMsg({ kind: 'ok', text: isFirebase ? 'Question removed from Firestore.' : 'Question removed.' });
     } catch (err) {
       setStatusMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Delete failed.' });
     }
@@ -178,26 +250,94 @@ export function AdminPage({
       .filter(Boolean);
     try {
       if (lessonModal.mode === 'create') {
-        const res = await api.createChapter({
+        const baseSlug =
+          lessonModal.title
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 32) || 'lesson';
+        let id = baseSlug;
+        let suffix = 2;
+        while (chapters.some((c) => c.id === id)) {
+          id = `${baseSlug}-${suffix++}`;
+        }
+        const desiredNumber = clampChapterNumber(
+          lessonModal.number,
+          orderedChapters.length + 1,
+          orderedChapters.length + 1
+        );
+        const chapterPayload = {
+          number: desiredNumber,
           title: lessonModal.title,
-          shortDescription: lessonModal.shortDescription,
-          topics,
+          shortDescription: lessonModal.shortDescription || `Practice problems for ${lessonModal.title}.`,
+          topics: topics.length > 0 ? topics : [lessonModal.title],
           estimatedTime: lessonModal.estimatedTime || '45 min',
           includeFlowchart: lessonModal.includeFlowchart,
-        });
-        onChaptersChanged([...chapters, res.chapter]);
-        setPdfChapterId(res.chapter.id);
-        setStatusMsg({ kind: 'ok', text: `Created Lesson ${res.chapter.number}: "${res.chapter.title}".` });
+        };
+        if (isFirebase) {
+          const placed = placeChapterAtNumber(
+            orderedChapters,
+            { id, ...chapterPayload, isCustom: true },
+            desiredNumber
+          );
+          await saveChaptersBatchToFirestore(placed.changed);
+          onChaptersChanged(placed.chapters);
+          setPdfChapterId(placed.chapter.id);
+          setStatusMsg({
+            kind: 'ok',
+            text: `Created Chapter ${placed.chapter.number}: "${placed.chapter.title}".`,
+          });
+        } else {
+          const res = await api.createChapter(chapterPayload);
+          const nextChapters = res.chapters
+            ? sortChapters(res.chapters)
+            : placeChapterAtNumber(orderedChapters, res.chapter, res.chapter.number).chapters;
+          onChaptersChanged(nextChapters);
+          setPdfChapterId(res.chapter.id);
+          setStatusMsg({
+            kind: 'ok',
+            text: `Created Chapter ${res.chapter.number}: "${res.chapter.title}".`,
+          });
+        }
       } else if (lessonModal.id) {
-        const res = await api.updateChapter(lessonModal.id, {
+        const existing = chapters.find((c) => c.id === lessonModal.id);
+        if (!existing) return;
+        const desiredNumber = clampChapterNumber(
+          lessonModal.number,
+          existing.number,
+          Math.max(1, orderedChapters.length)
+        );
+        const patch = {
+          number: desiredNumber,
           title: lessonModal.title,
           shortDescription: lessonModal.shortDescription,
-          topics,
+          topics: topics.length > 0 ? topics : existing.topics,
           estimatedTime: lessonModal.estimatedTime || '45 min',
           includeFlowchart: lessonModal.includeFlowchart,
-        });
-        onChaptersChanged(chapters.map((c) => (c.id === res.chapter.id ? res.chapter : c)));
-        setStatusMsg({ kind: 'ok', text: `Updated "${res.chapter.title}".` });
+        };
+        if (isFirebase) {
+          const placed = placeChapterAtNumber(
+            orderedChapters,
+            { ...existing, ...patch },
+            desiredNumber
+          );
+          await saveChaptersBatchToFirestore(placed.changed);
+          onChaptersChanged(placed.chapters);
+          setStatusMsg({
+            kind: 'ok',
+            text: `Updated Chapter ${placed.chapter.number}: "${placed.chapter.title}".`,
+          });
+        } else {
+          const res = await api.updateChapter(existing.id, patch);
+          const nextChapters = res.chapters
+            ? sortChapters(res.chapters)
+            : placeChapterAtNumber(orderedChapters, res.chapter, res.chapter.number).chapters;
+          onChaptersChanged(nextChapters);
+          setStatusMsg({
+            kind: 'ok',
+            text: `Updated Chapter ${res.chapter.number}: "${res.chapter.title}".`,
+          });
+        }
       }
       setLessonModal(null);
     } catch (err) {
@@ -207,14 +347,35 @@ export function AdminPage({
 
   const handleDeleteLesson = async (id: string) => {
     setStatusMsg(null);
+    const assignedCount = questions.filter((q) => q.chapterId === id).length;
+    if (assignedCount > 0) {
+      setLessonDeleteConfirmId(null);
+      setStatusMsg({
+        kind: 'err',
+        text: `Cannot delete this lesson while it contains ${assignedCount} question${assignedCount === 1 ? '' : 's'}. Move or delete them first.`,
+      });
+      return;
+    }
     try {
-      await api.deleteChapter(id);
-      const next = chapters.filter((c) => c.id !== id);
+      let next: Chapter[];
+      if (isFirebase) {
+        await deleteChapterFromFirestore(id);
+        const renumbered = normalizeChapters(orderedChapters.filter((c) => c.id !== id));
+        if (renumbered.changed.length > 0) {
+          await saveChaptersBatchToFirestore(renumbered.changed);
+        }
+        next = renumbered.chapters;
+      } else {
+        const res = await api.deleteChapter(id);
+        next = res.chapters
+          ? sortChapters(res.chapters)
+          : normalizeChapters(orderedChapters.filter((c) => c.id !== id)).chapters;
+      }
       onChaptersChanged(next);
       if (chapterFilter === id) setChapterFilter('all');
       if (pdfChapterId === id && next[0]) setPdfChapterId(next[0].id);
       setLessonDeleteConfirmId(null);
-      setStatusMsg({ kind: 'ok', text: 'Lesson removed.' });
+      setStatusMsg({ kind: 'ok', text: 'Lesson removed and chapter numbers realigned.' });
     } catch (err) {
       setLessonDeleteConfirmId(null);
       setStatusMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Could not delete lesson.' });
@@ -240,6 +401,7 @@ export function AdminPage({
           fileName: file.name,
           base64Data,
           targetChapterId: pdfChapterId,
+          chapterIds: chapters.map((c) => c.id),
         });
         setExtracted(res.extracted);
         if (res.extracted.length === 0) {
@@ -263,7 +425,8 @@ export function AdminPage({
     try {
       const added: Question[] = [];
       for (const item of picks) {
-        const res = await api.createQuestion({
+        const newQ: Question = {
+          id: `pdf-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
           chapterId: item.chapterId || pdfChapterId,
           order: questions.length + added.length + 1,
           shortTitle: item.shortTitle,
@@ -294,14 +457,21 @@ export function AdminPage({
               { id: 'e4', from: 'n4', to: 'n5', branch: 'default' },
             ],
           },
+          isCustom: true,
           source: `PDF: ${pdfFileName}`,
-        });
-        added.push(res.question);
+        };
+        const saved = isFirebase
+          ? await saveQuestionToFirestore(newQ)
+          : (await api.createQuestion(newQ)).question;
+        added.push(saved);
       }
       onQuestionsChanged([...questions, ...added]);
       setExtracted([]);
       setSubTab('questions');
-      setStatusMsg({ kind: 'ok', text: `Imported ${added.length} questions successfully.` });
+      setStatusMsg({
+        kind: 'ok',
+        text: `Imported ${added.length} questions${isFirebase ? ' to Firestore' : ''}.`,
+      });
     } catch (err) {
       setStatusMsg({ kind: 'err', text: err instanceof Error ? err.message : 'Import failed.' });
     } finally {
@@ -315,7 +485,7 @@ export function AdminPage({
         <div>
           <h1 className="font-display text-3xl font-bold text-slate-900">Admin Console</h1>
           <p className="text-sm text-slate-600 mt-1">
-            Edit existing questions, import new question banks from PDF, or review student progress.
+            Manage course questions, organize lessons, extract question banks from PDF, and inspect the student roster.
           </p>
         </div>
 
@@ -358,6 +528,25 @@ export function AdminPage({
         </div>
       </div>
 
+      {!hasCloudCatalog && isFirebase && (
+        <div className="mb-5 p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-amber-950 space-y-0.5">
+            <p className="font-semibold">Cloud curriculum not synced yet</p>
+            <p className="text-amber-800">
+              Currently displaying bundled default chapters and problems. Click once to push all {chapters.length} chapters and {questions.length} questions into Firebase Firestore.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={syncingCatalog}
+            onClick={() => void handleSyncCatalog()}
+            className="shrink-0 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg disabled:opacity-60 cursor-pointer"
+          >
+            {syncingCatalog ? 'Syncing to Firebase...' : 'Sync Default Catalog'}
+          </button>
+        </div>
+      )}
+
       {statusMsg && (
         <div
           className={`mb-5 px-4 py-2.5 rounded-lg text-xs font-medium border ${
@@ -380,7 +569,7 @@ export function AdminPage({
               className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
             >
               <option value="all">All {chapters.length} Chapters</option>
-              {chapters.map((c) => (
+              {orderedChapters.map((c) => (
                 <option key={c.id} value={c.id}>
                   Chapter {c.number}: {c.title}
                 </option>
@@ -486,6 +675,7 @@ export function AdminPage({
               onClick={() =>
                 setLessonModal({
                   mode: 'create',
+                  number: orderedChapters.length + 1,
                   title: '',
                   shortDescription: '',
                   topicsText: '',
@@ -504,6 +694,7 @@ export function AdminPage({
             <table className="w-full text-left text-sm">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
                 <tr>
+                  <th className="py-3 px-4 font-semibold text-center w-16">Ch #</th>
                   <th className="py-3 px-4 font-semibold">Lesson</th>
                   <th className="py-3 px-4 font-semibold">Mode</th>
                   <th className="py-3 px-4 font-semibold">Questions</th>
@@ -512,15 +703,16 @@ export function AdminPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {chapters.map((c) => {
+                {orderedChapters.map((c) => {
                   const count = questions.filter((q) => q.chapterId === c.id).length;
                   const hasFlowchart = c.includeFlowchart ?? FLOWCHART_DEFAULT_IDS.has(c.id);
                   return (
                     <tr key={c.id} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4 text-center font-mono tabular-nums font-semibold text-emerald-700 whitespace-nowrap">
+                        {c.number}
+                      </td>
                       <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-900">
-                          Ch {c.number}: {c.title}
-                        </div>
+                        <div className="font-semibold text-slate-900">{c.title}</div>
                         <div className="text-xs text-slate-500 max-w-md truncate">{c.shortDescription}</div>
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
@@ -551,6 +743,7 @@ export function AdminPage({
                                 setLessonModal({
                                   mode: 'edit',
                                   id: c.id,
+                                  number: c.number,
                                   title: c.title,
                                   shortDescription: c.shortDescription,
                                   topicsText: c.topics.join(', '),
@@ -598,7 +791,7 @@ export function AdminPage({
                 onChange={(e) => setPdfChapterId(e.target.value)}
                 className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
               >
-                {chapters.map((c) => (
+                {orderedChapters.map((c) => (
                   <option key={c.id} value={c.id}>
                     Target: Ch {c.number} ({c.title})
                   </option>
@@ -739,7 +932,7 @@ export function AdminPage({
                     onChange={(e) => setEditing({ ...editing, chapterId: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                   >
-                    {chapters.map((c) => (
+                    {orderedChapters.map((c) => (
                       <option key={c.id} value={c.id}>
                         Chapter {c.number}: {c.title}
                       </option>
@@ -886,16 +1079,53 @@ export function AdminPage({
             </div>
 
             <div className="p-6 space-y-4 text-sm">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Lesson Title</label>
-                <input
-                  required
-                  value={lessonModal.title}
-                  onChange={(e) => setLessonModal({ ...lessonModal, title: e.target.value })}
-                  placeholder="e.g. Arrays & Strings"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div className="sm:col-span-1">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Chapter #
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    max={
+                      lessonModal.mode === 'create'
+                        ? orderedChapters.length + 1
+                        : Math.max(1, orderedChapters.length)
+                    }
+                    value={lessonModal.number}
+                    onChange={(e) => {
+                      const maxNum =
+                        lessonModal.mode === 'create'
+                          ? orderedChapters.length + 1
+                          : Math.max(1, orderedChapters.length);
+                      const nextNum = e.target.value === '' ? 1 : Number(e.target.value);
+                      setLessonModal({
+                        ...lessonModal,
+                        number: clampChapterNumber(nextNum, 1, maxNum),
+                      });
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tabular-nums text-center"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Lesson Title</label>
+                  <input
+                    required
+                    value={lessonModal.title}
+                    onChange={(e) => setLessonModal({ ...lessonModal, title: e.target.value })}
+                    placeholder="e.g. Arrays & Strings"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
               </div>
+              <p className="text-[11px] text-slate-500 -mt-2">
+                Chapters stay numbered sequentially (1–
+                {lessonModal.mode === 'create'
+                  ? orderedChapters.length + 1
+                  : Math.max(1, orderedChapters.length)}
+                ). Changing the number shifts surrounding chapters automatically.
+              </p>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Short Description</label>
