@@ -1,10 +1,9 @@
-import React, { useState } from 'react';
-import { signInWithPopup, signOut } from 'firebase/auth';
+import React, { useEffect, useState } from 'react';
+import { signInWithPopup } from 'firebase/auth';
 import { GraduationCap, Lock, ShieldCheck } from 'lucide-react';
 import { APP_CONFIG } from '../config/appConfig';
 import { api, setStoredToken } from '../lib/api';
 import { auth, googleProvider } from '../lib/firebase';
-import { checkIsAdminUser } from '../lib/firestoreStore';
 import type { PaletteId } from '../lib/palettes';
 import type { AuthUser } from '../types';
 import heroLogicBlueprint from '../assets/images/hero_logic_blueprint_1797765140306.jpg';
@@ -14,7 +13,36 @@ interface AuthGateProps {
   palette: PaletteId;
   onChangePalette: (palette: PaletteId) => void;
   onCredentialSuccess: (user: AuthUser) => void;
-  onPrepareGoogleIntent: (intent: 'student' | 'admin') => void;
+  onPrepareGoogleIntent: (intent: 'student' | 'admin' | null) => void;
+  externalError?: string;
+  onClearExternalError?: () => void;
+}
+
+function formatGoogleAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'Sign-in popup was closed before completing.';
+    case 'auth/cancelled-popup-request':
+      return 'Previous sign-in popup was cancelled. Please try again.';
+    case 'auth/popup-blocked':
+      return 'Popup was blocked by your browser. Please allow popups for this site and try again.';
+    case 'auth/unauthorized-domain':
+      return `Domain "${host}" is not authorized for Google Sign-In in Firebase. Open the app from its authorized URL or add this domain in Firebase Console → Authentication → Settings → Authorized domains.`;
+    case 'auth/operation-not-allowed':
+      return 'Google Sign-In is disabled in Firebase Console. Enable it under Authentication → Sign-in method.';
+    case 'auth/network-request-failed':
+      return 'Network error while connecting to Google Sign-In. Check your connection and try again.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account already exists with this email using a different sign-in method.';
+    case 'auth/internal-error':
+      return 'Google Sign-In hit an internal error. Please try again or use your roll number/admin password.';
+    default: {
+      const msg = err instanceof Error ? err.message : 'Unable to sign in with Google right now.';
+      return code ? `${msg} (${code})` : msg;
+    }
+  }
 }
 
 function GoogleIcon() {
@@ -45,6 +73,8 @@ export function AuthGate({
   onChangePalette,
   onCredentialSuccess,
   onPrepareGoogleIntent,
+  externalError = '',
+  onClearExternalError,
 }: AuthGateProps) {
   const [mode, setMode] = useState<'student' | 'admin'>('student');
   const [isRegister, setIsRegister] = useState(false);
@@ -55,9 +85,21 @@ export function AuthGate({
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => {
+    if (externalError) {
+      setError(externalError);
+      setGoogleLoading(false);
+    }
+  }, [externalError]);
+
+  const clearErrors = () => {
+    setError('');
+    onClearExternalError?.();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    clearErrors();
     setLoading(true);
     try {
       if (mode === 'student' && isRegister) {
@@ -77,32 +119,15 @@ export function AuthGate({
   };
 
   const handleGoogleSignIn = async (intendedRole: 'student' | 'admin') => {
-    setError('');
+    clearErrors();
     setGoogleLoading(true);
     onPrepareGoogleIntent(intendedRole);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      if (intendedRole === 'admin') {
-        const allowed = await checkIsAdminUser(cred.user);
-        if (!allowed) {
-          await signOut(auth).catch(() => {});
-          setError(
-            'This Google account does not have faculty admin access. Use Student sign-in or contact your administrator.'
-          );
-          return;
-        }
-      }
-      // onAuthStateChanged in App.tsx will hydrate the session with the chosen intendedRole
+      await signInWithPopup(auth, googleProvider);
+      // onAuthStateChanged in App.tsx validates admin access, hydrates Firestore, or reports externalError
     } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
-        setError('Sign-in popup was closed before completing.');
-      } else if (code === 'auth/popup-blocked') {
-        setError('Popup was blocked by your browser. Please allow popups and try again.');
-      } else {
-        setError(err instanceof Error ? err.message : 'Unable to sign in with Google right now.');
-      }
-    } finally {
+      onPrepareGoogleIntent(null);
+      setError(formatGoogleAuthError(err));
       setGoogleLoading(false);
     }
   };
@@ -186,7 +211,7 @@ export function AuthGate({
                 type="button"
                 onClick={() => {
                   setMode('student');
-                  setError('');
+                  clearErrors();
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                   mode === 'student'
@@ -202,7 +227,7 @@ export function AuthGate({
                 onClick={() => {
                   setMode('admin');
                   setIsRegister(false);
-                  setError('');
+                  clearErrors();
                 }}
                 className={`inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
                   mode === 'admin'

@@ -76,6 +76,7 @@ export default function App() {
   const [hasCloudCatalog, setHasCloudCatalog] = useState(true);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [authError, setAuthError] = useState('');
   const [selectedChapterId, setSelectedChapterId] = useState<string | null>(null);
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
 
@@ -131,6 +132,9 @@ export default function App() {
 
           if (intent === 'admin' && profile.role !== 'admin') {
             writeGoogleIntent(null);
+            setAuthError(
+              'This Google account does not have faculty admin access. Use Student sign-in or contact your administrator.'
+            );
             await signOut(auth).catch(() => {});
             setUser(null);
             return;
@@ -138,6 +142,7 @@ export default function App() {
 
           const effectiveRole = intent === 'student' ? 'student' : profile.role;
           writeGoogleIntent(null);
+          setAuthError('');
           setUser({
             ...profile,
             role: effectiveRole,
@@ -146,8 +151,23 @@ export default function App() {
           setView(effectiveRole === 'admin' ? 'admin' : 'chapters');
         } catch (err) {
           console.error('Failed to hydrate Firebase session:', err);
+          let message = 'Unable to finish Google Sign-In. Please try again.';
+          if (err instanceof Error && err.message) {
+            try {
+              const parsed = JSON.parse(err.message) as { error?: string; path?: string };
+              message = parsed.error
+                ? `Account setup failed (${parsed.path || 'database'}): ${parsed.error}`
+                : err.message;
+            } catch {
+              message = err.message;
+            }
+          }
           writeGoogleIntent(null);
-          if (active) setUser(null);
+          if (active) {
+            setAuthError(message);
+            await signOut(auth).catch(() => {});
+            setUser(null);
+          }
         } finally {
           if (active) setAuthChecked(true);
         }
@@ -297,9 +317,15 @@ export default function App() {
       <AuthGate
         palette={palette}
         onChangePalette={setPalette}
-        onPrepareGoogleIntent={(intent) => writeGoogleIntent(intent)}
+        externalError={authError}
+        onClearExternalError={() => setAuthError('')}
+        onPrepareGoogleIntent={(intent) => {
+          setAuthError('');
+          writeGoogleIntent(intent);
+        }}
         onCredentialSuccess={(credUser) => {
           writeGoogleIntent(null);
+          setAuthError('');
           const nextUser: AuthUser = { ...credUser, authProvider: 'credentials' };
           setUser(nextUser);
           setHasCloudCatalog(true);
@@ -307,7 +333,7 @@ export default function App() {
           void api
             .getBootstrap()
             .then((res) => {
-              if (res.chapters?.length) setChapters(res.chapters);
+              if (res.chapters?.length) setChapters(sortChapters(res.chapters));
               if (res.questions?.length) setQuestions(res.questions);
             })
             .catch(() => {});
